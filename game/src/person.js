@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { Trauma, isHead } from './impact.js'
 import { Skin } from './skin.js'
+import { PropContacts, FallGrip } from './contacts.js'
 import { Body } from './body.js'
 import { contact, ground, bounds } from './room.js'
 const V = T.Vector3,
@@ -32,12 +33,13 @@ function reach(a, b, c, target, pole) {
   aim(b, c, target)
 }
 export class Person {
-  constructor(scene, model, world, R, props) {
+  constructor(scene, model, world, R, props, supports = []) {
     this.root = model
     scene.add(model)
     this.b = {}
     this.morph = []
     this.props = props
+    this.supports = supports
     model.traverse((o) => {
       if (o.isBone) this.b[o.name] = o
       if (!o.isMesh) return
@@ -55,6 +57,8 @@ export class Person {
     this.reset()
     this.pose(0, new V(0, 1.6, 3))
     this.body = new Body(R, world, this.b)
+    this.grip = new FallGrip(this)
+    this.contacts = new PropContacts(this)
     this.body.follow(true)
   }
   reset() {
@@ -85,7 +89,9 @@ export class Person {
     this.age = 0
     this.guard = 0
     this.soundTime = 0
-    this.cooldown = 0
+    this.grip?.reset()
+    this.contacts?.reset()
+    this.riseDelay = 0
     this.velocity = new V()
     this.goal = new V()
     this.recovery = null
@@ -101,13 +107,13 @@ export class Person {
   }
   push(direction, power, hit = 'spine_03') {
     const s = this.state
-    if (this.phase === 'fall') {
+    if (this.phase === 'rise' || this.phase === 'fall') {
+      this.interruptRise()
       this.body.parts
         .find((p) => p.name === hit)
         ?.body.applyImpulse(direction.clone().multiplyScalar(power * 12), true)
       return
     }
-    if (this.phase === 'rise') return
     const dir = direction.clone().setY(0).normalize()
     s.balance = Math.max(0, s.balance - (power * 0.56) / s.strength)
     s.fear = clamp(s.fear + power * 0.22, 0, 1)
@@ -118,6 +124,7 @@ export class Person {
     this.age = 0
     if (s.balance < 0.21) {
       this.phase = 'fall'
+      this.grip.reset()
       this.body.release(dir, Math.max(1.5, power), hit)
     } else {
       this.phase = 'stumble'
@@ -125,24 +132,51 @@ export class Person {
       this.lean.copy(dir).multiplyScalar(power * 0.37)
     }
   }
+  interruptRise() {
+    this.riseDelay = 2.3
+    if (this.phase === 'rise') {
+      this.body.resumeDynamics()
+      this.phase = 'fall'
+      this.age = 0
+      this.recovery = null
+      this.plants = {}
+    }
+    this.grip.release()
+  }
   strike(hit, direction, power = 0) {
     const t = this.trauma,
       s = this.state
-    if (!hit || t.wait > 0 || this.phase === 'rise' || this.phase === 'fall') return null
+    if (!hit || (!hit.source && t.wait > 0)) return null
+    const down = this.phase === 'fall' || this.phase === 'rise'
     const result = t.record(hit, power, s)
     const dir = direction.clone().normalize()
     const piece = this.body.parts.find((p) => p.name === hit.bone)
-    this.age = 0
-    if (t.down) {
+    if (down) {
+      this.interruptRise()
+      s.balance = 0
+      if (!t.down) t.down = 'kd'
+      // The collision solver has already transferred momentum from props.
+      // Grounded hits should never relaunch the full body.
+      if (!hit.source && piece) {
+        const point = new V().copy(piece.body.worldCom()).lerp(hit.world, 0.4)
+        piece.body.applyImpulseAtPoint(dir.multiplyScalar(0.84 + power * 2.35), point, true)
+      }
+    } else if (t.down) {
       this.phase = 'fall'
-      this.body.release(dir, 1.04 + power * 0.54, hit.bone)
+      this.age = 0
+      this.grip.reset()
+      if (hit.source) this.body.resumeDynamics()
+      else this.body.release(dir, 1.04 + power * 0.54, hit.bone)
     } else {
       this.phase = 'stumble'
+      this.age = 0
       this.velocity.addScaledVector(dir.clone().setY(0), 0.24 + 0.32 * power)
       this.lean.copy(dir).multiplyScalar(0.12 + 0.18 * power)
-      piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
+      if (!hit.source)
+        piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
     }
     this.face()
+    this.onImpact?.(result)
     return result
   }
   tick(dt, player) {
@@ -150,7 +184,8 @@ export class Person {
     injury.tick(dt)
     this.t += dt
     this.age += dt
-    this.cooldown -= dt
+    this.contacts.before(dt)
+    this.riseDelay = Math.max(0, this.riseDelay - dt)
     this.soundTime -= dt
     const s = this.state,
       r = this.root
@@ -167,8 +202,10 @@ export class Person {
         injury.sleep > 0 ? 0 : s.strength * 0.22,
         injury.sleep > 0 ? 0 : Math.max(0, 1 - this.age) * 1.6,
       )
+      this.grip.step(dt)
       const pelvis = this.body.parts[0].body
       if (
+        this.riseDelay === 0 &&
         injury.sleep === 0 &&
         s.consciousness > 0.32 &&
         this.age > 2.1 + (1 - s.consciousness) * 2.5 &&
@@ -180,6 +217,7 @@ export class Person {
         r.position.copy(this.startHip)
         r.position.y = ground(r.position.x, r.position.z)
         this.plants = {}
+        this.grip.release()
         injury.down = null
         this.phase = 'rise'
         this.age = 0
@@ -220,27 +258,12 @@ export class Person {
     this.walk = damp(this.walk, Math.min(1, this.velocity.length() * 1.7), 15, dt)
     this.stride += dt * (5 + this.velocity.length() * 3)
     let guard = d < 0.62 ? 1 : 0
-    for (const { body, size } of this.props) {
+    for (const { body } of this.props) {
       const rel = new V().copy(body.translation()).sub(r.position)
       const motion = new V().copy(body.linvel())
       const h = rel.y
       rel.y = 0
       if (h > 1 && rel.length() < 1.25 && motion.dot(rel) < -0.2) guard = 1
-      if (
-        this.cooldown <= 0 &&
-        rel.length() < size + 0.34 &&
-        h < 1.86 &&
-        motion.dot(rel) < -0.32 &&
-        motion.length() > 1.4
-      ) {
-        this.push(
-          motion,
-          Math.min(2.2, motion.length() * body.mass() * 0.052),
-          h > 1.45 ? 'head' : 'spine_03',
-        )
-        this.cooldown = 0.7
-        if (this.phase === 'fall') return
-      }
     }
     if (this.phase === 'stumble' && injury.last && isHead(injury.last.zone) && this.age < 0.45)
       guard = Math.max(guard, 0.6)
@@ -420,6 +443,7 @@ export class Person {
   sync() {
     if (this.phase !== 'rise') this.body.read()
     this.root.updateMatrixWorld(true)
+    this.contacts.after()
     const hip = pos(this.b.pelvis)
     this.shadow.position.set(hip.x, ground(hip.x, hip.z) + 0.007, hip.z)
     this.feet.forEach((m, i) => {

@@ -83,7 +83,8 @@ export function ground(x, z) {
 }
 export function makeRoom(scene, world, R) {
   const batching = new Map(),
-    props = []
+    props = [],
+    supports = []
   function material(color, opts = {}) {
     return new T.MeshStandardMaterial({ color, ...opts })
   }
@@ -112,6 +113,15 @@ export function makeRoom(scene, world, R) {
     if (!batching.has(mat)) batching.set(mat, [])
     batching.get(mat).push(g)
     if (collide) fixed(x, y, z, a, b, c)
+  }
+  function rail(x, y, z, length, angle = 0) {
+    block(yellow, x, y, z, 0.065, 0.065, length, false, angle)
+    const col = world.createCollider(
+      R.ColliderDesc.cuboid(0.033, 0.033, length * 0.5)
+        .setTranslation(x, y, z)
+        .setRotation(new T.Quaternion().setFromAxisAngle(new V(1, 0, 0), angle)),
+    )
+    supports.push({ col, fixed: true })
   }
   function decal(map, x, y, z, w, h, flat = false, lit = true) {
     const mat = new (lit ? T.MeshStandardMaterial : T.MeshBasicMaterial)({
@@ -228,8 +238,8 @@ export function makeRoom(scene, world, R) {
       block(yellow, x, Math.min(12, i + 1) * 0.18 + 0.48, -0.94 - i * 0.32, 0.053, 1, 0.053, true)
     }
     for (let h of [0.48, 0.99]) {
-      block(yellow, x, 1.17 + h, -2.7, 0.065, 0.065, 4.14, false, Math.atan(0.18 / 0.32))
-      block(yellow, x, 2.16 + h, -5.47, 0.065, 0.065, 2.03)
+      rail(x, 1.17 + h, -2.7, 4.14, Math.atan(0.18 / 0.32))
+      rail(x, 2.16 + h, -5.47, 2.03)
     }
   }
   block(iron, 4.1, 3.5, -6.36, 2.19, 2.7, 0.17)
@@ -240,6 +250,13 @@ export function makeRoom(scene, world, R) {
   }
   block(iron, 4.1, 5.15, -6.3, 1.95, 0.16, 0.34)
   block(glass, 4.1, 5.14, -6.12, 1.79, 0.084, 0.03)
+  // A low handrail by the marked test circle, also reachable during a fall.
+  rail(-0.76, 0.94, -1.03, 1.38)
+  for (const z of [-1.69, -0.37]) {
+    block(yellow, -0.76, 0.46, z, 0.059, 0.92, 0.059, true)
+    block(iron, -0.76, 0.065, z, 0.085, 0.13, 0.085)
+    block(iron, -0.76, 0.014, z, 0.18, 0.028, 0.18)
+  }
   for (let [mat, geos] of batching) {
     const m = new T.Mesh(mergeGeometries(geos), mat)
     m.castShadow = mat !== glass && mat !== groundMat
@@ -295,7 +312,7 @@ export function makeRoom(scene, world, R) {
       body,
     )
     scene.add(mesh)
-    props.push({ mesh, body, col, size, shadow: contact(scene, size * 4) })
+    props.push({ mesh, body, col, size, type: ball ? 'ball' : 'box', shadow: contact(scene, size * 4) })
   }
   prop(-2.55, 0.38, -1.7)
   prop(-3.42, 0.38, -1.86)
@@ -303,6 +320,41 @@ export function makeRoom(scene, world, R) {
   prop(2.03, 0.38, -2.65)
   prop(1.06, 0.172, -0.12, true)
   prop(4.5, 0.38, 4)
+  const bar = new T.Group()
+  const steel = material(0x89959c, { metalness: 0.48, roughness: 0.36 })
+  for (const [a, b, r, mat] of [
+    [-0.46, 0.46, 0.046, steel],
+    [-0.12, 0.12, 0.048, iron],
+    [-0.412, -0.355, 0.048, yellow],
+    [0.355, 0.412, 0.048, yellow],
+    [-0.477, -0.44, 0.05, black],
+    [0.44, 0.477, 0.05, black],
+  ]) {
+    const part = new T.Mesh(new T.CylinderGeometry(r, r, b - a, 16), mat)
+    part.position.y = (a + b) * 0.5
+    part.castShadow = part.receiveShadow = true
+    bar.add(part)
+  }
+  scene.add(bar)
+  const barBody = world.createRigidBody(
+    R.RigidBodyDesc.dynamic()
+      .setTranslation(-1.06, 0.055, 0.34)
+      .setRotation(new T.Quaternion().setFromEuler(new T.Euler(0, -0.55, Math.PI / 2)))
+      .setCcdEnabled(true)
+      .setAngularDamping(1.3),
+  )
+  const barCol = world.createCollider(
+    R.ColliderDesc.capsule(0.43, 0.05).setMass(3.8).setRestitution(0.17).setFriction(0.87),
+    barBody,
+  )
+  props.push({
+    type: 'rod',
+    mesh: bar,
+    body: barBody,
+    col: barCol,
+    size: 0.105,
+    shadow: contact(scene, 1.33),
+  })
   scene.add(new T.HemisphereLight(0xf5f9ff, 0xffe6d3, 1.68))
   const sun = new T.DirectionalLight(0xfff0d7, 3.4)
   sun.position.set(-7.3, 9, 3.22)
@@ -315,5 +367,5 @@ export function makeRoom(scene, world, R) {
   const fill = new T.DirectionalLight(0xd8ebff, 0.75)
   fill.position.set(1, 3, 5)
   scene.add(fill)
-  return { props, sun }
+  return { props, sun, supports }
 }

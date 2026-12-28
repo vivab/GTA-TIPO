@@ -105,6 +105,16 @@ export class Body {
       body.setAngvel(axis, true)
     }
   }
+  // Interrupt a kinematic get-up at its actual pose. Discard the upward
+  // animation velocity so the solver can settle the body under gravity.
+  resumeDynamics() {
+    for (const { body } of this.parts) {
+      if (body.isDynamic()) continue
+      body.setBodyType(this.R.RigidBodyType.Dynamic, true)
+      body.setLinvel(new V(), true)
+      body.setAngvel(new V(), true)
+    }
+  }
   release(dir, power, hit) {
     for (const { body, name } of this.parts) {
       body.setBodyType(this.R.RigidBodyType.Dynamic, true)

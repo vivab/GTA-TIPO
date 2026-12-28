@@ -125,8 +125,57 @@ const assert = require('node:assert')
       await step(28)
     }
     assert.equal(await p.locator('#condition').textContent(), 'НОКАУТ')
-    await step(590)
+    await step(75)
+    // Follow the physical head after the fall, then use the real touch button.
+    await p.evaluate(() => {
+      const [x, , z] = lab.npc.b.head.matrixWorld.elements.slice(12, 15)
+      lab.camera.position.set(x + 0.32, 1.47, z + 0.35)
+    })
+    await step(5)
+    await tap('strike')
+    await step(15)
+    assert.equal(await p.locator('#history li').count(), 3)
+    assert(await p.evaluate(() => lab.npc.phase === 'fall' && lab.npc.riseDelay > 2))
+    await step(640)
+    assert(await p.evaluate(() => lab.blood.spots.count > 0 && lab.blood.spots.count <= 72))
     assert.equal(await p.evaluate(() => lab.npc.phase), 'idle')
+    await tap('reset')
+    assert.equal(await p.evaluate(() => lab.blood.spots.count), 0)
+    await tap('focus')
+    for (const [type, action] of [
+      ['rod', 'push'],
+      ['box', 'strike'],
+    ]) {
+      await p.evaluate((type) => {
+        const prop = lab.props.filter((a) => a.type === type).at(-1)
+        if (type === 'box') prop.body.setTranslation({ x: 0.86, y: 0.39, z: 0.43 }, true)
+        lab.camera.position.set(0, 1.47, type === 'box' ? 1.65 : 2.7)
+      }, type)
+      await step(30)
+      await p.evaluate((type) => {
+        const { x, y, z } = lab.props
+          .filter((a) => a.type === type)
+          .at(-1)
+          .body.translation()
+        lab.camera.lookAt(x, y, z)
+      }, type)
+      await tap('grab')
+      assert.equal(await p.evaluate(() => lab.carry.held?.type), type)
+      await step(30)
+      await p.evaluate(() => lab.camera.lookAt(0, 1.36, 0))
+      await step(50)
+      await tap(action)
+      await step(46)
+      assert.equal(await p.evaluate(() => lab.npc.trauma.last?.source), type)
+      assert.equal(await active('grab'), action === 'strike')
+      if (action === 'strike') await tap('grab')
+      await p.evaluate((type) => {
+        const prop = lab.props.filter((a) => a.type === type).at(-1)
+        prop.body.setTranslation({ x: 7, y: 0.5, z: 6 }, true)
+        prop.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+      }, type)
+      await tap('reset')
+    }
     assert.deepEqual(errors, [])
     console.log('PASS mobile controls and camera, no runtime errors')
   } finally {

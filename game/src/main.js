@@ -1,6 +1,9 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import R from '@dimforge/rapier3d-compat'
+import { Drops } from './drops.js'
+import { Carry } from './carry.js'
+import { propNames } from './contacts.js'
 import { pick } from './impact.js'
 import { makeFist } from './fist.js'
 import { Person } from './person.js'
@@ -30,9 +33,10 @@ async function start() {
   const step = 1 / 60
   world.timestep = step
   world.numSolverIterations = 8
-  const { props, sun } = makeRoom(scene, world, R)
-  const npc = new Person(scene, gltf.scene, world, R, props)
+  const { props, sun, supports } = makeRoom(scene, world, R)
+  const npc = new Person(scene, gltf.scene, world, R, props, supports)
   scene.add(camera)
+  const blood = new Drops(scene, npc)
   const fist = makeFist(gltf.scene, camera)
   let focus = false,
     offsetX = 0,
@@ -82,8 +86,8 @@ async function start() {
     localStorage.quality = quality.value
     resize()
   }
+  const carry = new Carry(camera, world, R, message)
   let slow = false,
-    held = null,
     duck = false,
     run = false,
     base = 0,
@@ -101,6 +105,10 @@ async function start() {
     let best = null,
       score = Infinity
     for (const obj of [...props, ...npc.body.parts]) {
+      if (obj.type === 'rod') {
+        const time = obj.col.castRay(new R.Ray(origin, dir), 3.65, true)
+        if (time >= 0) return obj
+      }
       const delta = new V().copy(obj.body.worldCom()).sub(origin)
       const depth = delta.dot(dir)
       if (depth < 0 || depth > 3.65) continue
@@ -135,22 +143,18 @@ async function start() {
     o.stop(audio.currentTime + 0.31)
   }
   function strike(power, screen) {
-    if (held) {
-      message('Сначала отпустите предмет')
-      return
-    }
-    if (pending || npc.phase === 'fall' || npc.phase === 'rise' || npc.trauma.wait > 0) return
+    if (pending || (!carry.held && npc.trauma.wait > 0)) return
     camera.updateMatrixWorld(true)
     const dir = screen
       ? new V(screen.x, screen.y, 0.5).unproject(camera).sub(camera.position).normalize()
       : direction()
-    const hit = pick(npc.root, camera.position, dir, 1.8)
-    if (!hit) {
-      message(
-        npc.root.position.distanceTo(camera.position.clone().setY(npc.root.position.y)) > 1.91
-          ? 'Подойдите ближе · до 1,8 м'
-          : 'Промах',
-      )
+    if (carry.held) {
+      carry.swing(power, dir)
+      return
+    }
+    const hit = pick(npc.root, camera.position, dir, 4.5)
+    if (!hit || hit.distance > 1.8) {
+      message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
       return
     }
     const obstruction = world.castRay(
@@ -173,10 +177,12 @@ async function start() {
   function contactStrike() {
     const { hit, dir, power } = pending
     pending = null
-    const result = npc.strike(hit, dir, power)
-    if (!result) return
+    npc.strike(hit, dir, power)
+  }
+  npc.onImpact = (result) => {
     const row = document.createElement('li')
     row.textContent = [
+      propNames[result.source],
       result.label,
       result.event,
       npc.trauma.down === 'ko' ? 'Нокаут' : npc.trauma.down === 'kd' ? 'Нокдаун' : '',
@@ -186,15 +192,11 @@ async function start() {
     $('history').prepend(row)
     if ($('history').children.length > 8) $('history').lastChild.remove()
     const label = document.createElement('b')
-    label.textContent = result.label
+    label.textContent = result.source ? propNames[result.source] + ' · ' + result.label : result.label
     $('result').replaceChildren(label, document.createTextNode(result.event))
     resultUntil = performance.now() + 2300
     notice = 0
     $('hint').textContent = ''
-    if (npc.trauma.down && focus) {
-      focusOn(false)
-      camera.rotation.x = -0.24
-    }
   }
   function act(id, duration = 0, screen = null) {
     const t = target(),
@@ -216,6 +218,7 @@ async function start() {
       case 'reset':
         npc.reset()
         fist.reset()
+        blood.reset()
         pending = null
         $('history').replaceChildren()
         $('result').textContent = ''
@@ -241,16 +244,14 @@ async function start() {
         }
         break
       case 'grab':
-        if (held) held = null
-        else if (t?.size) held = t
-        else message('Наведите прицел на мяч или ящик')
+        carry.grab(t)
         break
       case 'push': {
         const power = 0.69 + clamp(duration / 620, 0, 1) * 1.84
-        if (held || t?.size) {
-          const p = held || t
-          p.body.setLinvel(dir.multiplyScalar(3 + power * 3), true)
-          held = null
+        if (carry.held) {
+          carry.launch(3 + power * 3)
+        } else if (t?.size) {
+          t.body.setLinvel(dir.multiplyScalar(3 + power * 3), true)
         } else if (t) {
           npc.push(dir, power, t.name)
           if (npc.phase === 'stumble') message('Удерживайте для сильного толчка')
@@ -258,7 +259,7 @@ async function start() {
         break
       }
     }
-    for (const [id, value] of Object.entries({ duck, run, slow, grab: held }))
+    for (const [id, value] of Object.entries({ duck, run, slow, grab: carry.held }))
       $(id).classList.toggle('active', !!value)
   }
   const { keys, stick } = controls(act, (dx, dy) => {
@@ -289,11 +290,16 @@ async function start() {
     if (npc.phase !== 'fall') obstacle(npc.root.position, 0.47)
     for (const p of props) {
       const a = p.body.translation()
-      if (p !== held && a.y + p.size > base && a.y - p.size < c.y + 0.08) obstacle(a, p.size + 0.24)
+      if (p !== carry.held && a.y + p.size > base && a.y - p.size < c.y + 0.08)
+        obstacle(a, p.size + 0.24)
     }
     const [l, h, b, f] = bounds
     next.x = clamp(next.x, l + 0.34, h - 0.34)
     next.z = clamp(next.z, b + 0.4, f - 0.34)
+    if (base < 0.96 && next.z > -1.88 && next.z < -0.16 && Math.abs(next.x + 0.76) < 0.23) {
+      if (Math.abs(c.x + 0.76) < 0.23) next.z = c.z
+      else next.x = c.x
+    }
     if (ground(next.x, next.z) - base > 0.25) next.x = c.x
     if (
       next.z < -0.76 &&
@@ -320,24 +326,18 @@ async function start() {
       19,
       dt,
     )
-    if (held) {
-      const delta = c
-        .clone()
-        .addScaledVector(direction(), 1.1 + held.size)
-        .sub(held.body.translation())
-      held.body.setLinvel(delta.multiplyScalar(10).clampLength(0, 10), true)
-      held.body.setAngvel(new V(), true)
-    }
+    carry.update(dt)
     if (pending && --pending.ticks === 0) contactStrike()
     npc.tick(dt, c)
     world.step()
     npc.sync()
-    if (focus && npc.phase === 'fall') focusOn(false)
+    blood.tick(dt)
     aimFace()
     fist.tick(dt)
     const state = npc.trauma.down
-    const condition =
-      state === 'ko'
+    const condition = npc.grip.current?.latched
+      ? 'ДЕРЖИТСЯ'
+      : state === 'ko'
         ? npc.trauma.sleep > 0
           ? 'НОКАУТ'
           : 'ПРИХОДИТ В СЕБЯ'
@@ -346,7 +346,8 @@ async function start() {
           : npc.phase === 'rise'
             ? 'ПОДНИМАЕТСЯ'
             : ''
-    if ($('condition').textContent !== condition) $('condition').textContent = condition
+    const label = npc.riseDelay > 0 && npc.trauma.sleep <= 0 ? 'НОКДАУН' : condition
+    if ($('condition').textContent !== label) $('condition').textContent = label
   }
   const labels = [
     'Выносливость',
@@ -377,6 +378,12 @@ async function start() {
       p.mesh.quaternion.copy(p.body.rotation())
       const g = ground(x, z)
       p.shadow.position.set(x, g + 0.005, z)
+      if (p.type === 'rod') {
+        const along = new V(0, 1, 0).applyQuaternion(p.mesh.quaternion)
+        p.shadow.rotation.order = 'YXZ'
+        p.shadow.rotation.y = -Math.atan2(along.z, along.x)
+        p.shadow.scale.set(Math.max(0.12, Math.hypot(along.x, along.z)), 0.18, 1)
+      }
       p.shadow.material.opacity = clamp(0.65 - (y - g - p.size), 0, 0.68)
     }
     if (now > resultUntil && $('result').textContent) $('result').textContent = ''
@@ -397,7 +404,7 @@ async function start() {
     requestAnimationFrame(frame)
   }
   if (import.meta.env.DEV)
-    window.lab = { scene, npc, world, props, camera, act, target, update, renderer }
+    window.lab = { blood, scene, npc, world, props, carry, camera, act, target, update, renderer }
   update()
   frame(performance.now())
   $('load').remove()

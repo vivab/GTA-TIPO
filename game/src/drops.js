@@ -1,0 +1,130 @@
+import * as T from 'three'
+import { ground } from './room.js'
+const V = T.Vector3
+const MAX_DROPS = 36,
+  MAX_SPOTS = 72
+const down = new V(0, -1, 0)
+
+// A small shared alpha mask with a broken rim and satellite specks.
+function spatter() {
+  const n = 96,
+    rgba = new Uint8Array(n * n * 4)
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const u = (x / n) * 2 - 1,
+        v = (y / n) * 2 - 1,
+        a = Math.atan2(v, u)
+      const r = Math.hypot(u, v) * (1 + 0.065 * Math.sin(7 * a) + 0.074 * Math.sin(11 * a + 0.5))
+      let f = 1 - T.MathUtils.smoothstep(r, 0.48, 0.54)
+      for (let i = 0; i < 13; i++) {
+        const radius = 0.56 + 0.32 * Math.abs(Math.sin(i * 107))
+        const q = Math.hypot(u - radius * Math.cos(i * 17), v - radius * Math.sin(i * 17))
+        f = Math.max(f, 1 - T.MathUtils.smoothstep(q, 0.012, 0.03 + 0.035 * Math.abs(Math.cos(i * 29))))
+      }
+      const idx = 4 * (x + y * n)
+      rgba.fill(255, idx, idx + 3)
+      rgba[idx + 3] = 255 * f
+    }
+  const map = new T.DataTexture(rgba, n, n)
+  map.magFilter = T.LinearFilter
+  map.generateMipmaps = true
+  map.minFilter = T.LinearMipMapLinearFilter
+  map.needsUpdate = true
+  return map
+}
+export class Drops {
+  constructor(scene, npc) {
+    this.npc = npc
+    const skeleton = npc.root.getObjectByName('Skin').skeleton
+    this.transforms = new Map(
+      skeleton.bones.map((b, i) => [b.name, { bone: b, inv: skeleton.boneInverses[i] }]),
+    )
+    this.particles = new T.InstancedMesh(
+      new T.SphereGeometry(1, 7, 5),
+      new T.MeshStandardMaterial({ color: 0x850d0a, roughness: 0.2 }),
+      MAX_DROPS,
+    )
+    this.spots = new T.InstancedMesh(
+      new T.PlaneGeometry(),
+      new T.MeshStandardMaterial({
+        map: spatter(),
+        color: 0x660d0e,
+        roughness: 0.32,
+        alphaTest: 0.31,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      MAX_SPOTS,
+    )
+    this.spots.receiveShadow = true
+    for (const obj of [this.spots, this.particles]) {
+      obj.frustumCulled = false
+      obj.instanceMatrix.setUsage(T.DynamicDrawUsage)
+      scene.add(obj)
+    }
+    this.temp = new T.Object3D()
+    this.reset()
+  }
+  reset() {
+    this.flying = []
+    this.spots.count = this.particles.count = this.cursor = 0
+  }
+  stain(p, r) {
+    const t = this.temp
+    t.position.set(p.x, ground(p.x, p.z) + 0.0045, p.z)
+    t.rotation.set(-Math.PI / 2, 0, Math.random() * 6.28)
+    t.scale.set(r * 12, r * 9, 1)
+    t.updateMatrix()
+    this.spots.setMatrixAt(this.cursor, t.matrix)
+    this.spots.instanceMatrix.needsUpdate = true
+    this.cursor = (this.cursor + 1) % MAX_SPOTS
+    this.spots.count = Math.min(MAX_SPOTS, this.spots.count + 1)
+  }
+  tick(dt) {
+    for (const m of this.npc.trauma.marks) {
+      if (m.stage < 3 || m.age > 10) continue
+      const { bone, inv } = this.transforms.get(m.bone)
+      const frame = new T.Matrix4().multiplyMatrices(bone.matrixWorld, inv)
+      const n = m.normal
+      // Capture the downhill tangent when the wound starts to run. The old
+      // trail stays on the skin even after the character changes orientation.
+      if (m.flowAngle == null) {
+        const h = new V()
+          .crossVectors(Math.abs(n.y) > 0.95 ? new V(0, 0, 1) : new V(0, 1, 0), n)
+          .normalize()
+        const v = new V().crossVectors(n, h)
+        const g = down.clone().transformDirection(frame.clone().invert())
+        m.flowAngle = Math.atan2(g.dot(h), -g.dot(v))
+      }
+      m.bleedIn -= dt
+      if (m.bleedIn > 0 || this.flying.length >= MAX_DROPS) continue
+      m.bleedIn = (m.stage === 4 ? 0.22 : 0.41) * (1 + m.age * 0.5) * (0.8 + Math.random() * 0.43)
+      const normal = n.clone().transformDirection(frame)
+      const p = m.center.clone().applyMatrix4(frame).addScaledVector(normal, 0.01)
+      const v = normal.multiplyScalar(0.16 + Math.random() * 0.24)
+      v.x += (Math.random() - 0.5) * 0.24
+      v.z += (Math.random() - 0.5) * 0.24
+      this.flying.push({ p, v, r: (m.stage === 4 ? 0.007 : 0.005) * (0.82 + Math.random() * 0.58) })
+    }
+    const t = this.temp
+    let count = 0
+    for (let i = this.flying.length - 1; i >= 0; i--) {
+      const { p, v, r } = this.flying[i]
+      v.y -= 9.81 * dt
+      p.addScaledVector(v, dt)
+      if (p.y <= ground(p.x, p.z) + r) {
+        this.stain(p, r)
+        this.flying.splice(i, 1)
+        continue
+      }
+      t.position.copy(p)
+      t.rotation.set(0, 0, 0)
+      t.scale.set(r, r * (1 + Math.min(1.7, Math.abs(v.y) * 0.45)), r)
+      t.updateMatrix()
+      this.particles.setMatrixAt(count++, t.matrix)
+    }
+    this.particles.count = count
+    if (count) this.particles.instanceMatrix.needsUpdate = true
+  }
+}

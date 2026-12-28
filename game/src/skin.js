@@ -20,7 +20,6 @@ function expressions(mesh) {
   mesh.updateMorphTargets()
 }
 
-const front = new T.Vector3(0, 0, 1)
 let grain
 function noise() {
   if (grain) return grain
@@ -67,8 +66,8 @@ for(int i=0;i<${maxMarks};i++){
   vec3 vertical=cross(n,horizontal);
   vec2 q=vec2(dot(d,horizontal),dot(d,vertical))/radius;
   float depth=abs(dot(d,n))/radius;
-  if(depth>1.3||abs(q.x)>1.5||q.y>1.55||q.y< -3.2)continue;
-  float edge=smoothstep(.04,.31,age+.07)*(1.-smoothstep(.5,1.3,depth));
+  if(depth>1.8||dot(q,q)>15.)continue;
+  float edge=smoothstep(.02,.23,age+.08)*(1.-smoothstep(.63,1.74,depth));
   float blotch=texture2D(skinNoise,faceCoord*.38).r-.5;
   float dist=length(q*vec2(.88,1.09))+.14*(medium.x-.5)+.26*blotch;
   float bruise=(1.-smoothstep(.09,1.2,dist))*edge;
@@ -80,15 +79,22 @@ for(int i=0;i<${maxMarks};i++){
   float scratch=(1.-smoothstep(.14,.68,dist))*smoothstep(.47,.87,fine.g+.25*medium.r);
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.37,.036,.022),edge*scratch*.82);
   if(stage<2.5)continue;
-  float cutWidth=stage>3.5?.067:.034;
-  float cut=(meta.z==1.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.16,stage>3.5?.65:.42,abs(q.x)));
-  float tail=smoothstep(.0,1.75,age)*(stage>3.5?2.16:1.26);
-  float wav=sin(q.y*8.+meta.y)*.034+.058*blotch+.02*(fine.r-.5);
-  float stream=abs(q.x-.08-wav+.046*q.y);
-  float drip=(1.-smoothstep(.017,.058,stream))*smoothstep(-tail-.04,-tail+.04,q.y)*(1.-smoothstep(-.04,.02,q.y));
-  float drop=(1.-smoothstep(.016,.076,length(vec2(stream,(q.y+tail)*.7))))*smoothstep(.1,.45,age);
-  float blood=clamp(max(cut,drip+drop)+.26*scratch,0.,1.)*edge;
-  vec3 red=mix(vec3(.31,.006,.003),vec3(.083,.002,.003),cut*.85+.14*smoothstep(5.,30.,age));
+  float cutWidth=stage>3.5?.104:.061;
+  float cut=(meta.z<0.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.18,stage>3.5?.78:.49,abs(q.x)));
+  float time=abs(meta.z);
+  vec2 downFlow=vec2(sin(meta.w),-cos(meta.w));
+  vec2 flow=vec2(dot(q,vec2(-downFlow.y,downFlow.x)),dot(q,downFlow));
+  float tail=smoothstep(.0,2.1,time)*(stage>3.5?3.22:2.08);
+  float wav=sin(flow.y*6.+meta.y)*.043+.078*blotch+.024*(fine.x-.5);
+  float stream=abs(flow.x-.055-wav-.045*flow.y);
+  float width=(stage>3.5?.132:.095)*(.95-.115*flow.y+.26*medium.r);
+  float drip=(1.-smoothstep(.018,width,stream))*(1.-smoothstep(tail-.09,tail+.07,flow.y))*smoothstep(-.11,.03,flow.y);
+  float drop=(1.-smoothstep(.037,.126,length(vec2(stream,(flow.y-tail)*.67))))*smoothstep(.1,.45,time);
+  float fork=abs(flow.x+.25+wav*.62+.07*flow.y);
+  float second=(1.-smoothstep(.018,.075,fork))*smoothstep(-.07,.15,flow.y)*(1.-smoothstep(tail*.54,tail*.58+.04,flow.y));
+  float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
+  float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*.8,0.,1.)*edge;
+  vec3 red=mix(vec3(.39,.005,.004),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
   skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
 }`
@@ -191,15 +197,15 @@ export class Skin {
   update(trauma, blink, tension) {
     const u = this.uniforms
     u.markCount.value = trauma.marks.length
-    trauma.marks.forEach(({ center: p, width, stage, normal, age, zone }, i) => {
-      const n = zone === 'eye' || zone === 'nose' || zone === 'teeth' ? front : normal
+    trauma.marks.forEach(({ center: p, width, stage, normal, age, zone, flowAge, flowAngle }, i) => {
+      const n = normal
       u.marks.value[i].set(p.x, p.y, p.z, width)
       u.woundFrame.value[i].set(n.x, n.y, n.z, stage)
       u.woundData.value[i].set(
         age,
         (p.x > 0 ? 1 : -1) * (0.18 + 0.19 * Math.abs(Math.sin(p.y * 392))),
-        zone === 'nose' ? 1 : 0,
-        0,
+        (zone === 'nose' ? -1 : 1) * (flowAge + 0.001),
+        flowAngle || 0,
       )
     })
     const mouth = Math.max(trauma.level('teeth'), trauma.level('lips'), trauma.level('jaw'))

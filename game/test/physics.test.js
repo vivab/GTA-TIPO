@@ -118,6 +118,9 @@ test('approaching prop triggers a defensive response and impact', async () => {
   body.setLinvel(new V(0, 0, -6), true)
   step(8)
   assert.ok(npc.guard > 0.3)
+  assert.equal(npc.trauma.last, null)
+  step(1)
+  assert.equal(npc.trauma.last.source, 'ball')
   assert.ok(npc.state.balance < 0.9)
   world.free()
 })
@@ -211,5 +214,140 @@ test('the jaw and the tooth chip are restored with the actor', async () => {
   npc.reset()
   assert.equal(npc.skin.chip.value, 0)
   assert.equal(npc.root.getObjectByName('Teeth').morphTargetInfluences[0], 0)
+  world.free()
+})
+
+test('strikes on the ground delay recovery and a hit interrupts an active get-up', async () => {
+  const { npc, step, world } = await create()
+  step(10)
+  npc.push(new V(0, 0, -1), 2.1)
+  step(102)
+  const strike = () => {
+    const center = npc.b.spine_03.getWorldPosition(new V())
+    const hit = pick(npc.root, center.add(new V(0, 1.35, 0)), new V(0, -1, 0))
+    assert.ok(hit)
+    assert.ok(npc.strike(hit, new V(0, -1, 0), 0))
+  }
+  for (let i = 0; i < 4; i++) {
+    strike()
+    step(64)
+    assert.equal(npc.phase, 'fall')
+    assert.ok(npc.riseDelay > 0)
+    assert.ok(npc.b.pelvis.getWorldPosition(new V()).y < 0.43)
+  }
+  step(120)
+  assert.equal(npc.phase, 'rise')
+  const hip = npc.b.pelvis.getWorldPosition(new V())
+  strike()
+  assert.equal(npc.phase, 'fall')
+  assert.ok(npc.body.parts.every(({ body }) => body.isDynamic()))
+  step(1)
+  assert.ok(hip.distanceTo(npc.b.pelvis.getWorldPosition(new V())) < 0.1)
+  step(390)
+  assert.equal(npc.phase, 'idle')
+  world.free()
+})
+
+test('an actual hit by a box or a tumbling rod injures the body once, a near miss does not', async () => {
+  for (const type of ['box', 'rod', 'miss']) {
+    const { npc, step, world } = await create()
+    step(15)
+    const rod = type === 'rod'
+    const body = world.createRigidBody(
+      R.RigidBodyDesc.dynamic()
+        .setTranslation(type === 'miss' ? 1.1 : 0, 1.46, 1.6)
+        .setCcdEnabled(true),
+    )
+    const col = world.createCollider(
+      (rod ? R.ColliderDesc.capsule(0.43, 0.05) : R.ColliderDesc.cuboid(0.38, 0.37, 0.38)).setMass(
+        rod ? 3.8 : 12,
+      ),
+      body,
+    )
+    npc.props.push({ body, col, size: rod ? 0.105 : 0.37, type })
+    let count = 0
+    npc.onImpact = () => count++
+    body.setLinvel(new V(0, 0, -7.7), true)
+    if (rod) body.setAngvel(new V(2, 0, 0), true)
+    step(25)
+    if (type === 'miss') {
+      assert.equal(count, 0)
+      assert.equal(npc.state.pain, 0)
+    } else {
+      assert.equal(count, 1, type)
+      assert.equal(npc.trauma.last.source, type)
+      assert.ok(npc.state.pain > 0.07)
+      assert.ok(npc.trauma.last.stage >= 2)
+    }
+    world.free()
+  }
+})
+test('conscious falling NPC reaches for a nearby rail, grips briefly and releases', async () => {
+  const { npc, step, world } = await create()
+  npc.supports.push({
+    fixed: true,
+    col: world.createCollider(
+      R.ColliderDesc.cuboid(0.033, 0.033, 0.69).setTranslation(-0.76, 0.94, -1.03),
+    ),
+  })
+  step(20)
+  npc.push(new V(0, 0, -1), 2.0)
+  let reached = 0,
+    latched = 0
+  for (let i = 0; i < 85; i++) {
+    step(1)
+    if (npc.grip.current) reached++
+    if (npc.grip.current?.latched) latched++
+  }
+  console.log({ reached, latched })
+  assert.ok(reached > 0 && latched > 1)
+  assert.equal(npc.grip.current, null)
+  npc.reset()
+  step(10)
+  npc.push(new V(0, 0, -1), 2.0)
+  npc.trauma.sleep = 5
+  step(9)
+  assert.equal(npc.grip.current, null)
+  world.free()
+})
+
+test('the hand grips the rim of a loose crate and lets go when the player picks it up', async () => {
+  const { npc, step, world } = await create()
+  const body = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0.85, 0.37, -0.95))
+  const col = world.createCollider(R.ColliderDesc.cuboid(0.38, 0.37, 0.38).setMass(12), body)
+  const crate = { type: 'box', body, col, size: 0.37 }
+  npc.props.push(crate)
+  step(30)
+  npc.push(new V(0, 0, -1), 2)
+  step(22)
+  assert.equal(npc.grip.current?.latched, true)
+  assert.equal(npc.grip.current.p, crate)
+  assert.ok(new V().copy(body.linvel()).length() > 0.025)
+  crate.held = true
+  step(2)
+  assert.equal(npc.grip.current, null)
+  world.free()
+})
+
+test('a prop hitting a prone body postpones getting up even while the fist is on cooldown', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  npc.push(new V(0, 0, -1), 2)
+  step(96)
+  const chest = npc.b.spine_03.getWorldPosition(new V())
+  const body = world.createRigidBody(
+    R.RigidBodyDesc.dynamic()
+      .setTranslation(chest.x, chest.y + 0.65, chest.z)
+      .setCcdEnabled(true),
+  )
+  const col = world.createCollider(R.ColliderDesc.ball(0.17).setMass(1.8), body)
+  npc.props.push({ type: 'ball', body, col, size: 0.17 })
+  body.setLinvel(new V(0, -4, 0), true)
+  npc.trauma.wait = 0.25
+  step(12)
+  assert.equal(npc.trauma.last?.source, 'ball')
+  assert.ok(npc.riseDelay > 2)
+  step(60)
+  assert.equal(npc.phase, 'fall')
   world.free()
 })

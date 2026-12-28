@@ -186,13 +186,17 @@ export class Trauma {
     this.sleep = Math.max(0, this.sleep - dt)
     this.flinch = Math.max(0, this.flinch - dt * 3)
     this.wait = Math.max(0, this.wait - dt)
-    for (const mark of this.marks) mark.age += dt
+    for (const mark of this.marks) {
+      mark.age += dt
+      if (mark.stage >= 3) mark.flowAge += dt
+    }
   }
   record(hit, power, state) {
     const { key, zone, point, surface } = hit
     const charge = clamp(power, 0, 1)
     const head = isHead(zone)
-    const load = (this.regions.get(key)?.load || 0) + 1 + 0.6 * charge
+    const extra = hit.source ? Math.min(2.4, (hit.severity || 0) * 0.112) : 0
+    const load = (this.regions.get(key)?.load || 0) + 1 + 0.6 * charge + extra
     const stage = Math.min(4, Math.floor(load))
     const covered = surface === 'Sport' || surface === 'Shoes' || surface === 'Hair'
     let event = covered ? 'Ушиб' : stages[stage]
@@ -208,12 +212,16 @@ export class Trauma {
     else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
     this.regions.set(key, { load, stage })
     this.last = { ...hit, event, stage }
-    this.wait = 0.255
+    if (!hit.source) this.wait = 0.255
     this.flinch = 1
     this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
-    this.shock += (0.18 + charge * 0.37) * (head ? 1 : zone === 'neck' ? 0.78 : 0.47)
+    const force = hit.source ? 1 + Math.min(1.7, (hit.severity || 0) * 0.049) : 1
+    this.shock = Math.min(
+      1.52,
+      this.shock + (0.18 + charge * 0.37) * (head ? 1 : zone === 'neck' ? 0.78 : 0.47) * force,
+    )
     const impact =
-      (0.215 + 0.54 * charge) * (head ? 1 : zone === 'hand' || zone === 'forearm' ? 0.44 : 0.81)
+      force * (0.215 + 0.54 * charge) * (head ? 1 : zone === 'hand' || zone === 'forearm' ? 0.44 : 0.81)
     state.pain = clamp(state.pain + 0.065 + 0.095 * charge, 0, 1)
     state.stress = clamp(state.stress + 0.16 + 0.16 * charge, 0, 1)
     state.stamina = Math.max(0, state.stamina - 0.055 - 0.12 * charge)
@@ -225,7 +233,7 @@ export class Trauma {
       this.sleep = 6.5 + 2 * state.fatigue
       state.consciousness = 0
       state.balance = 0
-    } else if (state.balance < 0.24) this.down = 'kd'
+    } else if (state.balance < 0.24 && this.sleep === 0) this.down = 'kd'
     if (!covered) {
       const location = point.clone()
       if (zone === 'eye') {
@@ -240,12 +248,24 @@ export class Trauma {
       const i = this.marks.findIndex(
         (m) => m.key === key && (zone === 'nose' || m.center.distanceTo(location) < 0.026),
       )
-      if (i >= 0) this.marks.splice(i, 1)
+      const old = i >= 0 ? this.marks.splice(i, 1)[0] : null
       if (this.marks.length === maxMarks) this.marks.shift()
       const width =
         (zone === 'teeth' || zone === 'lips' ? 0.013 : zone === 'nose' ? 0.017 : head ? 0.021 : 0.033) *
         (1 + 0.12 * stage)
-      this.marks.push({ center: location, key, zone, stage, age: 0, width, normal: hit.normal.clone() })
+      this.marks.push({
+        center: location,
+        key,
+        zone,
+        stage,
+        age: 0,
+        width,
+        normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : hit.normal.clone(),
+        bone: hit.bone,
+        flowAge: old?.flowAge || 0,
+        flowAngle: old?.flowAngle,
+        bleedIn: 0.22,
+      })
     }
     return this.last
   }
