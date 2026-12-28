@@ -1,0 +1,431 @@
+import * as T from 'three'
+import { Trauma, isHead } from './impact.js'
+import { Skin } from './skin.js'
+import { Body } from './body.js'
+import { contact, ground, bounds } from './room.js'
+const V = T.Vector3,
+  Q = T.Quaternion,
+  Y = new V(0, 1, 0)
+const { clamp, smoothstep, damp } = T.MathUtils
+const pos = (b) => b.getWorldPosition(new V())
+const angle = (x) => Math.atan2(Math.sin(x), Math.cos(x))
+const worldRot = (b) => b.getWorldQuaternion(new Q())
+function aim(b, child, target) {
+  const at = pos(b)
+  const q = new Q().setFromUnitVectors(
+    pos(child).sub(at).normalize(),
+    target.clone().sub(at).normalize(),
+  )
+  b.quaternion.copy(worldRot(b.parent).invert().multiply(q).multiply(worldRot(b)))
+}
+// Analytical two-link IK with a pole vector to choose the bend plane.
+function reach(a, b, c, target, pole) {
+  const p = pos(a),
+    dir = target.clone().sub(p)
+  const l = b.position.length(),
+    m = c.position.length(),
+    d = clamp(dir.length(), Math.abs(l - m) + 0.001, l + m - 0.0001)
+  dir.normalize()
+  const t = (l * l - m * m + d * d) / (2 * d)
+  const bend = pole.addScaledVector(dir, -pole.dot(dir)).normalize()
+  aim(a, b, p.addScaledVector(dir, t).addScaledVector(bend, Math.sqrt(Math.max(0, l * l - t * t))))
+  aim(b, c, target)
+}
+export class Person {
+  constructor(scene, model, world, R, props) {
+    this.root = model
+    scene.add(model)
+    this.b = {}
+    this.morph = []
+    this.props = props
+    model.traverse((o) => {
+      if (o.isBone) this.b[o.name] = o
+      if (!o.isMesh) return
+      if (['Brows', 'Lashes'].includes(o.material.name)) o.material.depthWrite = false
+      o.frustumCulled = false
+      o.castShadow = !['Brows', 'Lashes', 'Eyes'].includes(o.material.name)
+      o.receiveShadow = true
+      if (o.morphTargetInfluences) this.morph.push(o)
+    })
+    this.trauma = new Trauma()
+    this.skin = new Skin(model)
+    this.rest = this.b.pelvis.position.clone()
+    this.shadow = contact(scene, 1.55)
+    this.feet = [contact(scene, 0.46), contact(scene, 0.46)]
+    this.reset()
+    this.pose(0, new V(0, 1.6, 3))
+    this.body = new Body(R, world, this.b)
+    this.body.follow(true)
+  }
+  reset() {
+    this.trauma.clear()
+    this.skin.update(this.trauma, 0.11, 0)
+    this.state = {
+      stamina: 1,
+      fatigue: 0,
+      fear: 0,
+      stress: 0,
+      aggression: 0,
+      pain: 0,
+      consciousness: 1,
+      balance: 1,
+      strength: 1,
+    }
+    this.root.position.setScalar(0)
+    this.root.rotation.set(0, 0, 0)
+    this.plants = {}
+    this.support = {}
+    this.t = 0
+    this.nextBlink = 2
+    this.stride = 0
+    this.walk = 0
+    this.look = 0
+    this.lean = new V()
+    this.phase = 'idle'
+    this.age = 0
+    this.guard = 0
+    this.soundTime = 0
+    this.cooldown = 0
+    this.velocity = new V()
+    this.goal = new V()
+    this.recovery = null
+    if (this.body) {
+      this.pose(0, new V(0, 1.6, 3))
+      this.body.follow(true)
+    }
+  }
+  hear(source) {
+    this.sound = source.clone()
+    this.soundTime = 1.65
+    this.state.stress += 0.08
+  }
+  push(direction, power, hit = 'spine_03') {
+    const s = this.state
+    if (this.phase === 'fall') {
+      this.body.parts
+        .find((p) => p.name === hit)
+        ?.body.applyImpulse(direction.clone().multiplyScalar(power * 12), true)
+      return
+    }
+    if (this.phase === 'rise') return
+    const dir = direction.clone().setY(0).normalize()
+    s.balance = Math.max(0, s.balance - (power * 0.56) / s.strength)
+    s.fear = clamp(s.fear + power * 0.22, 0, 1)
+    s.pain = clamp(s.pain + power * 0.14, 0, 1)
+    s.stress = clamp(s.stress + 0.25 * power, 0, 1)
+    s.aggression = Math.min(1, s.aggression + 0.13 * power)
+    s.stamina = Math.max(0, s.stamina - 0.14 * power)
+    this.age = 0
+    if (s.balance < 0.21) {
+      this.phase = 'fall'
+      this.body.release(dir, Math.max(1.5, power), hit)
+    } else {
+      this.phase = 'stumble'
+      this.velocity.addScaledVector(dir, power * 1.22)
+      this.lean.copy(dir).multiplyScalar(power * 0.37)
+    }
+  }
+  strike(hit, direction, power = 0) {
+    const t = this.trauma,
+      s = this.state
+    if (!hit || t.wait > 0 || this.phase === 'rise' || this.phase === 'fall') return null
+    const result = t.record(hit, power, s)
+    const dir = direction.clone().normalize()
+    const piece = this.body.parts.find((p) => p.name === hit.bone)
+    this.age = 0
+    if (t.down) {
+      this.phase = 'fall'
+      this.body.release(dir, 1.04 + power * 0.54, hit.bone)
+    } else {
+      this.phase = 'stumble'
+      this.velocity.addScaledVector(dir.clone().setY(0), 0.24 + 0.32 * power)
+      this.lean.copy(dir).multiplyScalar(0.12 + 0.18 * power)
+      piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
+    }
+    this.face()
+    return result
+  }
+  tick(dt, player) {
+    const injury = this.trauma
+    injury.tick(dt)
+    this.t += dt
+    this.age += dt
+    this.cooldown -= dt
+    this.soundTime -= dt
+    const s = this.state,
+      r = this.root
+    for (const k of ['fear', 'pain', 'aggression', 'stress'])
+      s[k] = clamp(s[k] - dt * { fear: 0.065, pain: 0.035, aggression: 0.07, stress: 0.046 }[k], 0, 1)
+    s.fatigue = damp(s.fatigue, 1 - s.stamina, 1, dt)
+    const alert = clamp(1 - s.pain * 0.37 - s.stress * 0.09 - injury.shock * 0.49, 0.14, 1)
+    s.consciousness = injury.sleep > 0 ? 0 : damp(s.consciousness, alert, 3, dt)
+    s.strength = clamp(1 - s.fatigue * 0.45 - s.pain * 0.32, 0.35, 1)
+    this.face()
+    if (this.phase === 'fall') {
+      this.body.resist(
+        dt,
+        injury.sleep > 0 ? 0 : s.strength * 0.22,
+        injury.sleep > 0 ? 0 : Math.max(0, 1 - this.age) * 1.6,
+      )
+      const pelvis = this.body.parts[0].body
+      if (
+        injury.sleep === 0 &&
+        s.consciousness > 0.32 &&
+        this.age > 2.1 + (1 - s.consciousness) * 2.5 &&
+        new V().copy(pelvis.linvel()).length() < 0.7
+      ) {
+        this.body.read()
+        this.recovery = Object.values(this.b).map((b) => [b, b.quaternion.clone()])
+        this.startHip = pos(this.b.pelvis)
+        r.position.copy(this.startHip)
+        r.position.y = ground(r.position.x, r.position.z)
+        this.plants = {}
+        injury.down = null
+        this.phase = 'rise'
+        this.age = 0
+        this.velocity.setScalar(0)
+        this.walk = 0
+        this.lean.setScalar(0)
+        this.b.pelvis.position.copy(this.b.pelvis.parent.worldToLocal(this.startHip.clone()))
+        this.body.follow(true)
+      } else return
+    }
+    s.stamina = clamp(s.stamina + dt * (this.walk > 0.5 ? -0.045 : 0.08), 0, 1)
+    s.balance = Math.min(1, s.balance + dt * 0.38 * s.strength)
+    const to = player.clone().sub(r.position).setY(0),
+      d = to.length()
+    const focus = this.soundTime > 0 ? this.sound : player
+    const diff = focus.clone().sub(r.position)
+    const turn = angle(Math.atan2(diff.x, diff.z) - r.rotation.y)
+    this.look = damp(this.look, clamp(turn, -1.06, 1.06), 6, dt)
+    if (this.phase !== 'rise' && Math.abs(turn) > 0.43)
+      r.rotation.y += clamp(turn, -1.75, 1.75) * dt * 1.6
+    const goal = this.goal.setScalar(0)
+    if (this.phase === 'stumble' && this.age > 0.8) this.phase = 'idle'
+    if (this.phase === 'idle' && d < 0.84 + s.fear * 0.75 - s.aggression * 0.25)
+      goal
+        .copy(to)
+        .normalize()
+        .multiplyScalar(-0.66 * s.strength)
+    if (this.phase === 'stumble') {
+      const com = this.body.center().sub(r.position).setY(0)
+      if (s.balance < 0.86) goal.copy(com).multiplyScalar(3).clampLength(0, 0.52)
+    }
+    this.velocity.lerp(goal, 1 - Math.exp(-dt * 4.4))
+    this.lean.multiplyScalar(Math.exp(-dt * 3.1))
+    r.position.addScaledVector(this.velocity, dt)
+    r.position.x = clamp(r.position.x, -6.56, 12.55)
+    r.position.z = clamp(r.position.z, -6.1, 13)
+    r.position.y = damp(r.position.y, ground(r.position.x, r.position.z), 13, dt)
+    this.walk = damp(this.walk, Math.min(1, this.velocity.length() * 1.7), 15, dt)
+    this.stride += dt * (5 + this.velocity.length() * 3)
+    let guard = d < 0.62 ? 1 : 0
+    for (const { body, size } of this.props) {
+      const rel = new V().copy(body.translation()).sub(r.position)
+      const motion = new V().copy(body.linvel())
+      const h = rel.y
+      rel.y = 0
+      if (h > 1 && rel.length() < 1.25 && motion.dot(rel) < -0.2) guard = 1
+      if (
+        this.cooldown <= 0 &&
+        rel.length() < size + 0.34 &&
+        h < 1.86 &&
+        motion.dot(rel) < -0.32 &&
+        motion.length() > 1.4
+      ) {
+        this.push(
+          motion,
+          Math.min(2.2, motion.length() * body.mass() * 0.052),
+          h > 1.45 ? 'head' : 'spine_03',
+        )
+        this.cooldown = 0.7
+        if (this.phase === 'fall') return
+      }
+    }
+    if (this.phase === 'stumble' && injury.last && isHead(injury.last.zone) && this.age < 0.45)
+      guard = Math.max(guard, 0.6)
+    this.guard = damp(this.guard, guard, 11, dt)
+    this.pose(dt, focus)
+    if (this.phase === 'rise') this.body.follow()
+    else this.body.drive(s.strength * (0.68 + 0.32 * s.balance), dt)
+  }
+  face() {
+    if (this.t > this.nextBlink + 0.2) this.nextBlink = this.t + 2.25 + Math.random() * 3
+    const t = this.trauma
+    const blink =
+      t.sleep > 0
+        ? 1
+        : clamp(Math.max(1 - Math.abs(this.t - this.nextBlink - 0.09) / 0.115, t.flinch * 1.35), 0.11, 1)
+    const tension =
+      t.sleep > 0 ? 0.06 : Math.min(1, this.state.stress + this.state.pain + t.flinch * 0.52)
+    this.skin.update(t, blink, tension)
+    for (const m of this.morph) if (m.material.name === 'Brows') m.morphTargetInfluences[1] = tension
+  }
+  // A planted foot stays in world space until the next swing.
+  footTarget(k, dt, crouch) {
+    const target = this.root.localToWorld(new V(0.157 * k, 0.09, 0.022 + crouch * 0.21 * k))
+    target.y = ground(target.x, target.z) + 0.09
+    if (!this.plants[k] || crouch > 0) {
+      this.plants[k] = { point: target, phase: 1 }
+      return target
+    }
+    const foot = this.plants[k]
+    if (foot.phase === 1 && this.plants[-k]?.phase === 1 && foot.point.distanceTo(target) > 0.088) {
+      foot.start = foot.point.clone()
+      foot.phase = 0
+      foot.dest = target.addScaledVector(this.velocity, 0.29)
+      foot.dest.y = ground(foot.dest.x, foot.dest.z) + 0.09
+    }
+    if (foot.phase < 1) {
+      foot.phase = Math.min(1, foot.phase + dt * (3.25 + this.velocity.length()))
+      foot.point.lerpVectors(foot.start, foot.dest, smoothstep(foot.phase, 0, 1))
+      foot.point.y += Math.sin(Math.PI * foot.phase) * 0.076
+    }
+    return foot.point
+  }
+  // Seek the nearest reachable point on a wall or a heavy prop.
+  brace(k, a, dt) {
+    const shoulder = pos(a),
+      [left, right, back, front] = bounds
+    const hand = (this.support[k] ??= { weight: 0, point: new V() })
+    let closest = 0.59,
+      goal
+    const consider = (p) => {
+      const dist = shoulder.distanceTo(p)
+      if (dist < closest && this.root.worldToLocal(p.clone()).x * k > 0) {
+        goal = p
+        closest = dist
+      }
+    }
+    if (this.phase === 'stumble') {
+      for (const x of [left + 0.08, right - 0.08]) consider(new V(x, shoulder.y - 0.12, shoulder.z))
+      for (const z of [back + 0.12, front - 0.12]) consider(new V(shoulder.x, shoulder.y - 0.12, z))
+      for (const { body, col, size } of this.props) {
+        if (size > 0.2) {
+          const hit = col.projectPoint(shoulder, false)
+          if (hit) consider(new V().copy(hit.point))
+        }
+      }
+    }
+    if (goal) hand.point.copy(goal)
+    hand.weight = damp(hand.weight, goal ? 1 : 0, 12, dt)
+    if (hand.weight > 0.65) this.velocity.multiplyScalar(Math.exp(-4 * dt))
+    return hand
+  }
+  pose(dt, focus) {
+    const t = this.t,
+      r = this.root,
+      b = this.b,
+      s = this.state
+    const rise = this.phase === 'rise',
+      u = rise ? Math.min(1, this.age / 2.1) : 1
+    const crouch = rise ? 1 - smoothstep(u, 0.53, 1) : 0
+    const sway = 0.018 * Math.sin(t * 1.55) + 0.011 * Math.sin(t * 2.35)
+    const breath = Math.sin(t * 2.03) * (1 + s.stress * 0.55)
+    const lean = this.lean.clone().applyAxisAngle(Y, -r.rotation.y)
+    b.pelvis.position
+      .copy(this.rest)
+      .add(new V(sway, -0.012 + 0.003 * breath - crouch * 0.48 - 0.028 * this.walk, 0))
+    b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036, 0)
+    b.spine_01.rotation.set(lean.z * 0.6, 0.02, -lean.x * 0.6)
+    b.spine_02.rotation.set(-0.04 + lean.z * 0.4 + crouch * 0.6, this.look * 0.2, -lean.x * 0.4)
+    b.spine_03.rotation.set(
+      0.01 - 0.014 * breath,
+      Math.sin(t * 0.84) * 0.031 + this.look * 0.13,
+      sway * 0.7,
+    )
+    b.spine_03.scale.set(1 + 0.004 * breath, 1 + 0.006 * breath, 1 + 0.011 * breath)
+    b.neck_01.rotation.set(0.036, this.look * 0.19, -0.02)
+    const pitch = Math.atan2(
+      focus.y - r.position.y - 1.67,
+      Math.hypot(focus.x - r.position.x, focus.z - r.position.z),
+    )
+    b.head.rotation.set(
+      -clamp(pitch, -0.49, 0.55) - 0.043 + 0.023 * Math.sin(t * 1.76),
+      this.look * 0.46 - 0.023 * Math.sin(t * 0.85),
+      0.034 * Math.cos(t * 1.1),
+    )
+    const trauma = this.trauma
+    if (trauma.flinch > 0 && trauma.last) {
+      const { zone } = trauma.last
+      if (isHead(zone) || zone === 'neck') {
+        b.head.rotation.y += trauma.twist * trauma.flinch
+        b.head.rotation.z += trauma.twist * (zone === 'ear' ? 0.91 : 0.32) * trauma.flinch
+        b.head.rotation.x -= trauma.flinch * (zone === 'jaw' ? 0.39 : 0.18)
+        if (zone === 'neck') b.neck_01.rotation.x += 0.26 * trauma.flinch
+      } else b.spine_02.rotation.x += 0.19 * trauma.flinch
+    }
+    for (const [side, k] of [
+      ['l', 1],
+      ['r', -1],
+    ]) {
+      const f = (n) => b[n + '_' + side],
+        wave = Math.sin(this.stride) * k
+      f('eye').rotation.set(
+        0.05 + 0.02 * Math.sin(t * 2),
+        -k * 0.04 + this.look * 0.04 + 0.036 * Math.sin(Math.floor(t * 1.2) * 7),
+        0,
+      )
+      const thigh = f('thigh'),
+        calf = f('calf'),
+        foot = f('foot')
+      thigh.rotation.set(0, 0, 0)
+      calf.rotation.set(0, 0, 0)
+      const target = this.footTarget(k, dt, crouch)
+      reach(thigh, calf, foot, target, new V(k * 0.12, 0, 1).applyAxisAngle(Y, r.rotation.y))
+      foot.quaternion
+        .copy(worldRot(calf).invert().multiply(r.quaternion))
+        .multiply(new Q().setFromAxisAngle(Y, k * 0.12))
+      const a = f('upperarm'),
+        e = f('lowerarm'),
+        hand = f('hand')
+      a.rotation.set(
+        0.19 + wave * this.walk * 0.34 + 0.029 * Math.sin(t * 1.55 + k),
+        k * 0.045,
+        -k * (0.43 + 0.036 * Math.sin(t * 1.3) + this.lean.length() * 1.9),
+      )
+      e.rotation.set(0.45 - s.stress * 0.26, -k * 0.05, -0.18 * k)
+      hand.rotation.set(0.06, 0, 0.03 * k)
+      const support = this.brace(k, a, dt)
+      if (this.guard > 0.01 || rise || support.weight > 0.01) {
+        const aq = a.quaternion.clone(),
+          eq = e.quaternion.clone()
+        const point =
+          !rise && support.weight > this.guard
+            ? support.point
+            : r.localToWorld(rise ? new V(0.35 * k, 0.11, 0.44) : new V(0.117 * k, 1.56, 0.31))
+        reach(a, e, hand, point, new V(k, -1, 0.16).applyAxisAngle(Y, r.rotation.y))
+        const strength = rise ? crouch : Math.max(this.guard, support.weight)
+        a.quaternion.slerp(aq, 1 - strength)
+        e.quaternion.slerp(eq, 1 - strength)
+      }
+      for (const [i, name] of ['thumb', 'index', 'middle', 'ring', 'pinky'].entries()) {
+        for (let j = 1; j <= 3; j++)
+          f(name + '_0' + j).rotation.z =
+            -k * (i === 0 ? 0.04 : 0.13 + i * 0.027 + s.stress * 0.25 + 0.045 * Math.sin(t * 2 + i))
+      }
+    }
+    if (rise) {
+      const mix = smoothstep(u, 0, 0.55)
+      for (const [bone, q] of this.recovery) bone.quaternion.slerp(q, 1 - mix)
+      b.pelvis.position.lerp(b.pelvis.parent.worldToLocal(this.startHip.clone()), 1 - mix)
+      if (u === 1) {
+        this.phase = 'idle'
+        s.balance = 0.88
+        this.recovery = null
+      }
+    }
+    this.root.updateMatrixWorld(true)
+  }
+  sync() {
+    if (this.phase !== 'rise') this.body.read()
+    this.root.updateMatrixWorld(true)
+    const hip = pos(this.b.pelvis)
+    this.shadow.position.set(hip.x, ground(hip.x, hip.z) + 0.007, hip.z)
+    this.feet.forEach((m, i) => {
+      const p = pos(this.b[i ? 'foot_l' : 'foot_r'])
+      m.position.set(p.x, ground(p.x, p.z) + 0.01, p.z + 0.05)
+      m.material.opacity = clamp(0.97 - 3 * (p.y - m.position.y), 0, 0.76)
+    })
+  }
+}

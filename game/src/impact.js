@@ -1,0 +1,252 @@
+import { Vector3, Ray, Triangle, MathUtils } from 'three'
+const { clamp } = MathUtils
+const V = Vector3
+const labels = {
+  eye: ['Левый глаз', 'Правый глаз'],
+  brow: ['Левая бровь', 'Правая бровь'],
+  ear: ['Левое ухо', 'Правое ухо'],
+  cheek: ['Левая скула', 'Правая скула'],
+  nose: 'Нос',
+  forehead: 'Лоб',
+  jaw: 'Челюсть',
+  lips: 'Губы',
+  teeth: 'Зубы',
+  neck: 'Шея',
+  skull: 'Голова',
+  chest: 'Грудная клетка',
+  back: 'Спина',
+  belly: 'Живот',
+  hip: 'Таз',
+  arm: ['Левое плечо', 'Правое плечо'],
+  forearm: ['Левое предплечье', 'Правое предплечье'],
+  hand: ['Левая кисть', 'Правая кисть'],
+  thigh: ['Левое бедро', 'Правое бедро'],
+  shin: ['Левая голень', 'Правая голень'],
+  foot: ['Левая стопа', 'Правая стопа'],
+}
+export const isHead = (zone) =>
+  ['eye', 'ear', 'brow', 'forehead', 'cheek', 'nose', 'jaw', 'lips', 'teeth', 'skull'].includes(zone)
+const pieces = ['Skin', 'Sport', 'Hair', 'Eyes', 'Teeth', 'Shoes', 'Brows', 'Lashes']
+// All landmarks are in metres in actor.glb's undeformed (bind) space.
+export function identify(point, surface = 'Skin') {
+  const { y, z } = point,
+    x = Math.abs(point.x)
+  const left = point.x > 0
+  let zone, bone
+  if (surface === 'Eyes' || surface === 'Lashes') zone = 'eye'
+  else if (surface === 'Brows') zone = 'brow'
+  else if (surface === 'Teeth') zone = 'teeth'
+  else if (surface === 'Hair') zone = 'skull'
+  else if (y >= 1.553) {
+    if (x > 0.068 && y < 1.702 && y > 1.608 && z < 0.075 && z > -0.012) zone = 'ear'
+    else if (z < 0.065) zone = y < 1.59 ? 'neck' : 'skull'
+    else if (y > 1.696) zone = 'forehead'
+    else if (y > 1.679 && x > 0.011 && x < 0.062) zone = 'brow'
+    else if (((x - 0.03) / 0.02) ** 2 + ((y - 1.672) / 0.012) ** 2 < 1.04) zone = 'eye'
+    else if (x < 0.018 && y >= 1.62 && y < 1.675 && z > 0.148) zone = 'nose'
+    else if (x < 0.02 && y >= 1.599 && y < 1.609 && z > 0.141) zone = 'teeth'
+    else if (x < 0.03 && y >= 1.589 && y < 1.62 && z > 0.133) zone = 'lips'
+    else if (y < 1.618) zone = 'jaw'
+    else zone = y > 1.676 ? 'forehead' : 'cheek'
+  } else if (y > 1.493 && x < 0.091) zone = 'neck'
+  else if (x > 0.424) zone = 'hand'
+  else if (x > 0.333) zone = 'forearm'
+  else if (x > 0.193 && y > 1.06) zone = 'arm'
+  else if (y > 1.21) zone = z > 0 ? 'chest' : 'back'
+  else if (y > 1.02) zone = 'belly'
+  else if (y > 0.889) zone = 'hip'
+  else if (y > 0.53) zone = 'thigh'
+  else if (y > 0.122) zone = 'shin'
+  else zone = 'foot'
+  const pair = Array.isArray(labels[zone]),
+    side = left ? '_l' : '_r'
+  if (isHead(zone)) bone = 'head'
+  else if (pair) bone = ({ arm: 'upperarm', forearm: 'lowerarm', shin: 'calf' }[zone] || zone) + side
+  else
+    bone = { neck: 'neck_01', belly: 'spine_02', hip: 'pelvis', chest: 'spine_03', back: 'spine_03' }[
+      zone
+    ]
+  return {
+    zone,
+    key: zone + (pair ? side : ''),
+    bone,
+    label: pair ? labels[zone][left ? 0 : 1] : labels[zone],
+  }
+}
+
+// GLTFLoader uses identity bind matrices for this rig. Cache the joint
+// matrices once per pick instead of recomputing four of them per vertex.
+function poseVertices(mesh, verts) {
+  const g = mesh.geometry,
+    attr = g.attributes
+  const indices = attr.skinIndex.array,
+    weights = attr.skinWeight.array,
+    p = attr.position.array
+  const targets = g.morphAttributes.position || []
+  const matrices = mesh.skeleton.boneMatrices
+  mesh.skeleton.update()
+  for (let i = 0, v = 0; i < p.length; i += 3, v += 4) {
+    let x = p[i],
+      y = p[i + 1],
+      z = p[i + 2]
+    for (let k = 0; k < targets.length; k++) {
+      const weight = mesh.morphTargetInfluences[k]
+      if (!weight) continue
+      const d = targets[k].array
+      x += weight * d[i]
+      y += weight * d[i + 1]
+      z += weight * d[i + 2]
+    }
+    let X = 0,
+      Y = 0,
+      Z = 0
+    for (let j = v; j < v + 4; j++) {
+      const w = weights[j]
+      if (!w) continue
+      const m = indices[j] * 16
+      X += (matrices[m] * x + matrices[m + 4] * y + matrices[m + 8] * z + matrices[m + 12]) * w
+      Y += (matrices[m + 1] * x + matrices[m + 5] * y + matrices[m + 9] * z + matrices[m + 13]) * w
+      Z += (matrices[m + 2] * x + matrices[m + 6] * y + matrices[m + 10] * z + matrices[m + 14]) * w
+    }
+    verts[i] = X
+    verts[i + 1] = Y
+    verts[i + 2] = Z
+  }
+}
+
+// Transform each vertex at most once per strike. The barycentric coordinates
+// transfer the surface contact to bind space, so marks stay on moving skin.
+export function pick(model, origin, direction, limit = 1.8) {
+  const ray = new Ray(origin, direction.clone().normalize())
+  const a = new V(),
+    b = new V(),
+    c = new V(),
+    hit = new V(),
+    bary = new V()
+  let closest = null
+  model.updateMatrixWorld(true)
+  model.traverse((mesh) => {
+    if (!mesh.isSkinnedMesh || !pieces.includes(mesh.material.name)) return
+    const geo = mesh.geometry,
+      idx = geo.index.array,
+      attr = geo.attributes.position
+    const verts = (mesh.userData.hitCache ??= new Float32Array(attr.count * 3))
+    poseVertices(mesh, verts)
+    for (let i = 0; i < idx.length; i += 3) {
+      const ia = idx[i],
+        ib = idx[i + 1],
+        ic = idx[i + 2]
+      a.fromArray(verts, 3 * ia)
+      b.fromArray(verts, 3 * ib)
+      c.fromArray(verts, 3 * ic)
+      if (!ray.intersectTriangle(a, b, c, false, hit)) continue
+      const d = origin.distanceTo(hit)
+      if (d > limit) continue
+      limit = d
+      Triangle.getBarycoord(hit, a, b, c, bary)
+      a.fromBufferAttribute(attr, ia)
+      b.fromBufferAttribute(attr, ib)
+      c.fromBufferAttribute(attr, ic)
+      const normal = Triangle.getNormal(a, b, c, new V())
+      const point = a
+        .clone()
+        .multiplyScalar(bary.x)
+        .addScaledVector(b, bary.y)
+        .addScaledVector(c, bary.z)
+      const surface = mesh.material.name
+      closest = { ...identify(point, surface), point, normal, world: hit.clone(), distance: d, surface }
+    }
+  })
+  return closest
+}
+
+export const stages = ['', 'Синяк', 'Ссадина', 'Кровотечение', 'Рассечение']
+export const maxMarks = 16
+export class Trauma {
+  constructor() {
+    this.clear()
+  }
+  clear() {
+    this.regions = new Map()
+    this.marks = []
+    this.shock = 0
+    this.down = null
+    this.sleep = 0
+    this.flinch = 0
+    this.twist = 0
+    this.last = null
+    this.wait = 0
+    this.chip = 0
+  }
+  level(key) {
+    return this.regions.get(key)?.stage || 0
+  }
+  tick(dt) {
+    this.shock = Math.max(0, this.shock - dt * 0.119)
+    this.sleep = Math.max(0, this.sleep - dt)
+    this.flinch = Math.max(0, this.flinch - dt * 3)
+    this.wait = Math.max(0, this.wait - dt)
+    for (const mark of this.marks) mark.age += dt
+  }
+  record(hit, power, state) {
+    const { key, zone, point, surface } = hit
+    const charge = clamp(power, 0, 1)
+    const head = isHead(zone)
+    const load = (this.regions.get(key)?.load || 0) + 1 + 0.6 * charge
+    const stage = Math.min(4, Math.floor(load))
+    const covered = surface === 'Sport' || surface === 'Shoes' || surface === 'Hair'
+    let event = covered ? 'Ушиб' : stages[stage]
+    if (zone === 'teeth') {
+      event = ['', 'Ушиб губы', 'Ссадина губы', 'Скол зуба', 'Скол и кровь'][stage]
+      if (stage >= 3 && !this.chip) this.chip = point.x < 0 ? -1 : 1
+    } else if (zone === 'nose' && stage >= 3) event = stage === 3 ? 'Кровь из носа' : 'Рассечение носа'
+    else if (zone === 'eye' && stage === 2) event = 'Отёк века'
+    else if (zone === 'ear' && stage === 2) event = 'Ссадина уха'
+    else if (zone === 'brow' && stage >= 3) event = 'Рассечена бровь'
+    else if (zone === 'forehead' && stage === 1) event = 'Ушиб лба'
+    else if (zone === 'neck' && stage === 1) event = 'Ушиб шеи'
+    else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
+    this.regions.set(key, { load, stage })
+    this.last = { ...hit, event, stage }
+    this.wait = 0.255
+    this.flinch = 1
+    this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
+    this.shock += (0.18 + charge * 0.37) * (head ? 1 : zone === 'neck' ? 0.78 : 0.47)
+    const impact =
+      (0.215 + 0.54 * charge) * (head ? 1 : zone === 'hand' || zone === 'forearm' ? 0.44 : 0.81)
+    state.pain = clamp(state.pain + 0.065 + 0.095 * charge, 0, 1)
+    state.stress = clamp(state.stress + 0.16 + 0.16 * charge, 0, 1)
+    state.stamina = Math.max(0, state.stamina - 0.055 - 0.12 * charge)
+    state.fear = clamp(state.fear + 0.1 + 0.12 * charge, 0, 1)
+    state.aggression = clamp(state.aggression + 0.13, 0, 1)
+    state.balance = Math.max(0, state.balance - impact / Math.max(0.5, state.strength))
+    if (this.shock + 0.12 * state.fatigue + 0.11 * state.pain >= 1) {
+      this.down = 'ko'
+      this.sleep = 6.5 + 2 * state.fatigue
+      state.consciousness = 0
+      state.balance = 0
+    } else if (state.balance < 0.24) this.down = 'kd'
+    if (!covered) {
+      const location = point.clone()
+      if (zone === 'eye') {
+        location.y = 1.665
+        location.z = 0.146
+      }
+      if (zone === 'nose' && stage === 3) location.set(point.x > 0 ? 0.009 : -0.009, 1.626, 0.166)
+      if (zone === 'teeth') {
+        location.y = 1.602
+        location.z = 0.161
+      }
+      const i = this.marks.findIndex(
+        (m) => m.key === key && (zone === 'nose' || m.center.distanceTo(location) < 0.026),
+      )
+      if (i >= 0) this.marks.splice(i, 1)
+      if (this.marks.length === maxMarks) this.marks.shift()
+      const width =
+        (zone === 'teeth' || zone === 'lips' ? 0.013 : zone === 'nose' ? 0.017 : head ? 0.021 : 0.033) *
+        (1 + 0.12 * stage)
+      this.marks.push({ center: location, key, zone, stage, age: 0, width, normal: hit.normal.clone() })
+    }
+    return this.last
+  }
+}

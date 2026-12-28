@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <meta name="theme-color" content="#262827" />
+    <title>Kinetic — Лаборатория движения</title>
+    <link rel="icon" href="data:," />
+    <script type="module" crossorigin src="./assets/index-D2Gz7yx6.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DM7RJsUf.css">
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <div id="brand">
+        <svg viewBox="0 0 32 28" fill="currentColor">
+          <path d="M7 2h7L7 26H0zm10 0h8L15 14l7 12h-8l-6-12zm11 0h4L21 15l-2-3z" /></svg
+        >KINETIC<span></span><i></i><b id="fps">— FPS</b>
+      </div>
+      <div id="top"></div>
+      <div id="center">
+        <div id="dot"></div>
+        <output id="hint"></output>
+      </div>
+      <div id="move">
+        <div id="stick"><div id="knob"></div></div>
+      </div>
+      <div id="actions"></div>
+      <div id="status"></div>
+      <div id="result" aria-live="polite"></div>
+      <div id="condition"></div>
+    </div>
+    <dialog id="settings">
+      <header>Настройки<button id="close" aria-label="Закрыть">×</button></header>
+      <label
+        >Графика<select id="quality">
+          <option value="low">Экономная</option>
+          <option value="medium">Средняя</option>
+          <option value="high">Высокая</option>
+        </select></label
+      >
+      <label>Камера<input type="range" min="0.4" max="2" step=".1" value="1" id="sense" /></label>
+      <label>Состояние NPC<input type="checkbox" id="stats" /></label>
+      <ul id="history" aria-label="Последние попадания"></ul>
+      <p>Левый стик или WASD — движение. Проведите по экрану, чтобы осмотреться.</p>
+      <p>
+        Ладонь (F) — толчок. Удерживайте для сильного толчка. Рамка с кубом (E) — взять или отпустить
+        предмет. Касание (Q) — окликнуть человека или коснуться предмета.
+      </p>
+      <p>
+        Кулак (H) — удар. Удерживайте 0,6 с для сильного удара. Вблизи можно коснуться конкретного места
+        на теле. Приближение (Z) удерживает лицо в кадре. Дистанция удара до 1,8 м.
+      </p>
+      <p>Пробел — прыжок, C — присесть, Shift — бег. R — вернуть NPC, T — замедлить время.</p>
+    </dialog>
+    <div id="load">KINETIC<progress></progress></div>
+  </body>
+</html>

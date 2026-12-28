@@ -1,0 +1,221 @@
+import * as T from 'three'
+import { maxMarks } from './impact.js'
+
+// Split the original eyelid shape left/right, then give lips, teeth and
+// tongue their own displacement field driven by one jaw opening value.
+function expressions(mesh) {
+  const g = mesh.geometry,
+    name = mesh.material.name
+  const p = g.attributes.position
+
+  const attributes = (g.morphAttributes.position ??= [])
+  if (name === 'Skin' || name === 'Lashes') {
+    const left = attributes[0],
+      right = left.clone()
+    for (let i = 0; i < p.count; i++) (p.getX(i) > 0 ? right : left).setXYZ(i, 0, 0, 0)
+    right.name = 'BlinkRight'
+    attributes.splice(2, 0, right)
+  }
+  g.morphTargetsRelative = true
+  mesh.updateMorphTargets()
+}
+
+const front = new T.Vector3(0, 0, 1)
+let grain
+function noise() {
+  if (grain) return grain
+  const pixels = new Uint8Array(256 * 256 * 4)
+  let seed = 23
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    pixels[i] = seed >>> 24
+  }
+  grain = new T.DataTexture(pixels, 256, 256, T.RGBAFormat)
+  grain.wrapS = grain.wrapT = T.RepeatWrapping
+  grain.magFilter = T.LinearFilter
+  grain.generateMipmaps = true
+  grain.minFilter = T.LinearMipMapLinearFilter
+  grain.needsUpdate = true
+  return grain
+}
+const vary = 'varying vec3 restPoint;\n'
+const defs = `
+uniform sampler2D skinNoise;
+uniform vec4 marks[${maxMarks}];
+uniform vec4 woundFrame[${maxMarks}];
+uniform vec4 woundData[${maxMarks}];
+uniform int markCount;
+`
+// Local surface coordinates keep the discolouration continuous over UV seams.
+const colour = `
+vec2 faceCoord=restPoint.xy+vec2(restPoint.z*.37,-restPoint.z*.22);
+vec3 fine=texture2D(skinNoise,faceCoord*6.).rgb;
+vec3 medium=texture2D(skinNoise,faceCoord*1.35).rgb;
+float skinWet=0.;
+float wrinkle=sin(restPoint.y*2340.+cos(restPoint.x*123.)*1.6+medium.x);
+float mask=smoothstep(1.69,1.71,restPoint.y)*(1.-smoothstep(1.723,1.75,restPoint.y))*smoothstep(.085,.14,restPoint.z);
+diffuseColor.rgb*=1.+.104*(fine.r-.5)+.07*(medium.y-.5)-.055*mask*pow(max(0.,wrinkle),6.);
+for(int i=0;i<${maxMarks};i++){
+  if(i>=markCount) break;
+  vec3 d=restPoint-marks[i].xyz;
+  float radius=marks[i].w;
+  vec3 n=woundFrame[i].xyz;
+  float stage=woundFrame[i].w;
+  vec4 meta=woundData[i];
+  float age=meta.x;
+  vec3 horizontal=normalize(cross(abs(n.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),n));
+  vec3 vertical=cross(n,horizontal);
+  vec2 q=vec2(dot(d,horizontal),dot(d,vertical))/radius;
+  float depth=abs(dot(d,n))/radius;
+  if(depth>1.3||abs(q.x)>1.5||q.y>1.55||q.y< -3.2)continue;
+  float edge=smoothstep(.04,.31,age+.07)*(1.-smoothstep(.5,1.3,depth));
+  float blotch=texture2D(skinNoise,faceCoord*.38).r-.5;
+  float dist=length(q*vec2(.88,1.09))+.14*(medium.x-.5)+.26*blotch;
+  float bruise=(1.-smoothstep(.09,1.2,dist))*edge;
+  vec3 tint=mix(vec3(.35,.07,.095),vec3(.112,.032,.069),smoothstep(.0,1.8,age)*.86);
+  diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.83,.45,.37),bruise);
+  diffuseColor.rgb=mix(diffuseColor.rgb,tint,bruise*(.58+.14*medium.g));
+  if(stage<1.5)continue;
+  float line=q.y+meta.y*q.x+.105*blotch+.058*(fine.x-.5)+.028*sin(q.x*19.);
+  float scratch=(1.-smoothstep(.14,.68,dist))*smoothstep(.47,.87,fine.g+.25*medium.r);
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.37,.036,.022),edge*scratch*.82);
+  if(stage<2.5)continue;
+  float cutWidth=stage>3.5?.067:.034;
+  float cut=(meta.z==1.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.16,stage>3.5?.65:.42,abs(q.x)));
+  float tail=smoothstep(.0,1.75,age)*(stage>3.5?2.16:1.26);
+  float wav=sin(q.y*8.+meta.y)*.034+.058*blotch+.02*(fine.r-.5);
+  float stream=abs(q.x-.08-wav+.046*q.y);
+  float drip=(1.-smoothstep(.017,.058,stream))*smoothstep(-tail-.04,-tail+.04,q.y)*(1.-smoothstep(-.04,.02,q.y));
+  float drop=(1.-smoothstep(.016,.076,length(vec2(stream,(q.y+tail)*.7))))*smoothstep(.1,.45,age);
+  float blood=clamp(max(cut,drip+drop)+.26*scratch,0.,1.)*edge;
+  vec3 red=mix(vec3(.31,.006,.003),vec3(.083,.002,.003),cut*.85+.14*smoothstep(5.,30.,age));
+  diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
+  skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
+}`
+
+export class Skin {
+  constructor(model) {
+    this.shapes = []
+    const arrays = () => ({ value: Array.from({ length: maxMarks }, () => new T.Vector4()) })
+    this.uniforms = {
+      marks: arrays(),
+      woundFrame: arrays(),
+      woundData: arrays(),
+      markCount: { value: 0 },
+      skinNoise: { value: noise() },
+    }
+    this.chip = { value: 0 }
+    model.traverse((o) => {
+      if (!o.isSkinnedMesh) return
+      const mat = o.material
+      if (['Skin', 'Lashes', 'Teeth', 'Tongue'].includes(mat.name)) {
+        expressions(o)
+        this.shapes.push(o)
+      }
+      if (mat.name === 'Eyes') {
+        mat.roughness = 0.21
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <opaque_fragment>',
+            `
+            vec3 highlight=normalize(vec3(-.25,.42,.86));
+            float catchlight=pow(max(0.,dot(normal,highlight)),185.);
+            outgoingLight+=vec3(catchlight*.74);
+            #include <opaque_fragment>`,
+          )
+        }
+      }
+      if (!['Skin', 'Teeth'].includes(mat.name)) return
+      mat.customProgramCacheKey = () => mat.name + '-damage'
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader =
+          vary +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\nrestPoint=position;',
+          )
+        if (mat.name === 'Teeth') {
+          shader.uniforms.chip = this.chip
+          shader.fragmentShader =
+            vary +
+            'uniform float chip;\n' +
+            shader.fragmentShader.replace(
+              '#include <color_fragment>',
+              `
+            #include <color_fragment>
+            diffuseColor.rgb*=vec3(.39,.35,.3);
+            float tx=restPoint.x*chip;
+            if(chip!=0. && tx>.0001 && tx<.008 && restPoint.z>.147 && restPoint.y>=1.602 && restPoint.y<1.609-.50*tx)discard;`,
+            )
+          return
+        }
+        Object.assign(shader.uniforms, this.uniforms)
+        shader.vertexShader =
+          defs +
+          shader.vertexShader.replace(
+            '#include <morphtarget_vertex>',
+            `
+          #include <morphtarget_vertex>
+          for(int i=0;i<${maxMarks};i++){
+            if(i>=markCount)break;
+            float radius=marks[i].w;
+            float dist=length(position-marks[i].xyz)/radius;
+            float strength=smoothstep(.03,1.3,woundData[i].x);
+            float swell=(1.-smoothstep(.0,1.13,dist))*.00093*woundFrame[i].w;
+            transformed+=normal*strength*swell;
+          }`,
+          )
+        shader.fragmentShader =
+          vary +
+          defs +
+          shader.fragmentShader
+            .replace('#include <color_fragment>', '#include <color_fragment>\n' + colour)
+            .replace(
+              '#include <roughnessmap_fragment>',
+              '#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,.24,skinWet);',
+            )
+            .replace(
+              '#include <normal_fragment_maps>',
+              '#include <normal_fragment_maps>\nnormal=normalize(normal+vec3((fine.rg-.5)*.064,0.));',
+            )
+            .replace(
+              '#include <opaque_fragment>',
+              `
+            float wrap=pow(1.0-max(0.0,dot(normal,normalize(vViewPosition))),3.0);
+            outgoingLight += diffuseColor.rgb * vec3(0.28,0.09,0.045)*(wrap+0.15);
+            #include <opaque_fragment>`,
+            )
+      }
+    })
+  }
+  update(trauma, blink, tension) {
+    const u = this.uniforms
+    u.markCount.value = trauma.marks.length
+    trauma.marks.forEach(({ center: p, width, stage, normal, age, zone }, i) => {
+      const n = zone === 'eye' || zone === 'nose' || zone === 'teeth' ? front : normal
+      u.marks.value[i].set(p.x, p.y, p.z, width)
+      u.woundFrame.value[i].set(n.x, n.y, n.z, stage)
+      u.woundData.value[i].set(
+        age,
+        (p.x > 0 ? 1 : -1) * (0.18 + 0.19 * Math.abs(Math.sin(p.y * 392))),
+        zone === 'nose' ? 1 : 0,
+        0,
+      )
+    })
+    const mouth = Math.max(trauma.level('teeth'), trauma.level('lips'), trauma.level('jaw'))
+    this.chip.value = trauma.chip
+    for (const mesh of this.shapes) {
+      const f = mesh.morphTargetInfluences
+      if (f.length >= 3) {
+        f[0] = Math.max(blink, 0.205 * trauma.level('eye_l'))
+        f[1] = tension
+        f[2] = Math.max(blink, 0.205 * trauma.level('eye_r'))
+      }
+      if (mesh.material.name !== 'Lashes')
+        f[f.length - 1] = Math.min(
+          1,
+          mouth * 0.165 + trauma.flinch * 0.49 + (trauma.sleep > 0 ? 0.22 : 0),
+        )
+    }
+  }
+}

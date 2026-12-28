@@ -1,0 +1,149 @@
+import { Vector3 as V, Quaternion as Q, Euler } from 'three'
+const Y = new V(0, 1, 0)
+const vec = (a) => new V().copy(a)
+const rot = (a) => new Q().copy(a)
+const clamp = (x, a, b) => Math.max(a, Math.min(x, b))
+
+// Rigid frames are aligned with the room in the neutral stance.
+// Each body's origin sits at its proximal joint, not its center of mass.
+export class Body {
+  constructor(R, world, b) {
+    this.R = R
+    this.world = world
+    this.parts = []
+    const add = (name, parent, mass, r, end, limit, hinge) => {
+      const bone = b[name],
+        origin = bone.getWorldPosition(new V()),
+        q = bone.getWorldQuaternion(new Q())
+      const tip = typeof end === 'string' ? b[end].getWorldPosition(new V()).sub(origin) : new V(...end)
+      const off = tip.clone().multiplyScalar(0.5)
+      const desc = R.RigidBodyDesc.kinematicPositionBased()
+        .setTranslation(...origin)
+        .setAngularDamping(1.7)
+        .setLinearDamping(0.18)
+      const body = world.createRigidBody(desc)
+      const shape = Array.isArray(r)
+        ? R.ColliderDesc.cuboid(...r)
+        : R.ColliderDesc.capsule(Math.max(0.003, tip.length() / 2 - r * 0.73), r).setRotation(
+            new Q().setFromUnitVectors(Y, tip.clone().normalize()),
+          )
+      const col = world.createCollider(
+        shape
+          .setTranslation(...off)
+          .setMass(mass)
+          .setFriction(0.68)
+          .setRestitution(0.015),
+        body,
+      )
+      const p = this.parts.find((a) => a.name === parent)
+      if (p) {
+        const anchor = origin.clone().sub(p.bone.getWorldPosition(new V()))
+        const jd = hinge
+          ? R.JointData.revolute(anchor, new V(), new V(1, 0, 0))
+          : R.JointData.spherical(anchor, new V())
+        const joint = world.createImpulseJoint(jd, p.body, body, true)
+        joint.setContactsEnabled(false)
+        if (hinge) joint.setLimits(...hinge)
+      }
+      this.parts.push({ name, bone, parent: p, body, q, col, limit, mass, off })
+    }
+    add('pelvis', null, 12, [0.149, 0.093, 0.094], [0, 0, 0])
+    add('spine_01', 'pelvis', 5, [0.133, 0.033, 0.084], 'spine_02', [0.31, 0.25, 0.25])
+    add('spine_02', 'spine_01', 5, [0.135, 0.031, 0.081], 'spine_03', [0.3, 0.27, 0.25])
+    add('spine_03', 'spine_02', 17, [0.157, 0.143, 0.105], [0, 0.31, 0.053], [0.46, 0.38, 0.35])
+    add('neck_01', 'spine_03', 1.5, 0.053, 'head', [0.4, 0.48, 0.35])
+    add('head', 'neck_01', 4.5, 0.099, [0, 0.081, 0.013], [0.74, 0.94, 0.46])
+    for (const s of ['_l', '_r']) {
+      add('upperarm' + s, 'spine_03', 2.4, 0.05, 'lowerarm' + s, [2.45, 1.19, 1.5])
+      add('lowerarm' + s, 'upperarm' + s, 1.6, 0.044, 'hand' + s, null, [-2.35, 0.2])
+      add('hand' + s, 'lowerarm' + s, 0.5, 0.04, [0, -0.153, 0.016], [0.89, 0.5, 0.58])
+      add('thigh' + s, 'pelvis', 8.3, 0.081, 'calf' + s, [1.45, 0.49, 0.59])
+      add('calf' + s, 'thigh' + s, 3.5, 0.061, 'foot' + s, null, [-0.09, 2.4])
+      add('foot' + s, 'calf' + s, 1.2, [0.057, 0.042, 0.127], [0, -0.092, 0.106], [0.65, 0.42, 0.3])
+    }
+  }
+  center() {
+    const c = new V()
+    for (const { body, mass } of this.parts) c.addScaledVector(body.worldCom(), mass / 80)
+    return c
+  }
+  follow(instant = false) {
+    for (const { body, bone, q } of this.parts) {
+      const x = bone.getWorldPosition(new V()),
+        r = bone.getWorldQuaternion(new Q()).multiply(q.clone().invert())
+      if (instant) {
+        body.setBodyType(this.R.RigidBodyType.KinematicPositionBased, true)
+        body.setTranslation(x, true)
+        body.setRotation(r, true)
+        body.setLinvel(new V(), true)
+        body.setAngvel(new V(), true)
+      }
+      body.setNextKinematicTranslation(x)
+      body.setNextKinematicRotation(r)
+    }
+  }
+  // A damped velocity servo drives the dynamic links towards the IK pose.
+  // Rapier solves the joints and contacts after these bounded corrections.
+  drive(strength, dt) {
+    const gain = 0.32 + 0.32 * strength
+    for (const { body, bone, q, off } of this.parts) {
+      const target = bone.getWorldQuaternion(new Q()).multiply(q.clone().invert())
+      const com = bone.getWorldPosition(new V()).add(off.clone().applyQuaternion(target))
+      const v = com
+        .sub(body.worldCom())
+        .multiplyScalar(23 * strength)
+        .clampLength(0, 4)
+      v.lerp(vec(body.linvel()), 1 - gain)
+      v.y += 9.81 * dt
+      const err = target.multiply(rot(body.rotation()).invert())
+      const axis = new V(err.x, err.y, err.z)
+      const theta = 2 * Math.atan2(axis.length(), Math.abs(err.w)) * Math.sign(err.w)
+      axis.normalize().multiplyScalar(clamp(theta * 31 * strength, -14, 14))
+      axis.lerp(vec(body.angvel()), 1 - gain)
+      if (!body.isDynamic()) body.setBodyType(this.R.RigidBodyType.Dynamic, true)
+      body.setLinvel(v, true)
+      body.setAngvel(axis, true)
+    }
+  }
+  release(dir, power, hit) {
+    for (const { body, name } of this.parts) {
+      body.setBodyType(this.R.RigidBodyType.Dynamic, true)
+      body.setLinvel(dir.clone().multiplyScalar(power * (name.startsWith('foot') ? 0.24 : 1)), true)
+      body.setAngvel(new V(), true)
+    }
+    const p = this.parts.find((p) => p.name === hit) || this.parts[3]
+    p.body.applyImpulse(dir.clone().multiplyScalar(power * 13), true)
+  }
+  // Soft angular stops and damped muscle torque on multi-axis joints.
+  resist(dt, strength, brace) {
+    for (const { name, parent, body, limit, mass } of this.parts) {
+      if (!parent || !limit) continue
+      const frame = rot(parent.body.rotation())
+      const rel = frame.clone().invert().multiply(rot(body.rotation()))
+      const a = new Euler().setFromQuaternion(rel, 'XYZ')
+      const w = vec(body.angvel()).sub(parent.body.angvel()).applyQuaternion(frame.clone().invert())
+      const t = new V()
+      for (const [i, k] of ['x', 'y', 'z'].entries()) {
+        const delta = clamp(a[k], -limit[i], limit[i]) - a[k]
+        const target = k === 'x' && name.startsWith('upperarm') ? -brace : 0
+        t[k] = clamp(
+          delta * 1250 + (target - a[k]) * strength * 80 - w[k] * (delta ? 18 : 2.6),
+          -240,
+          240,
+        )
+      }
+      t.applyQuaternion(frame).multiplyScalar(dt * mass * 0.006)
+      body.applyTorqueImpulse(t, true)
+      parent.body.applyTorqueImpulse(t.negate(), true)
+    }
+  }
+  read() {
+    for (const { bone, body, q, name } of this.parts) {
+      if (name === 'pelvis') bone.position.copy(bone.parent.worldToLocal(vec(body.translation())))
+      bone.quaternion
+        .copy(bone.parent.getWorldQuaternion(new Q()).invert())
+        .multiply(rot(body.rotation()))
+        .multiply(q)
+    }
+  }
+}

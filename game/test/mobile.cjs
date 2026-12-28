@@ -1,0 +1,135 @@
+const { chromium } = require('playwright')
+const assert = require('node:assert')
+;(async () => {
+  let browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM || undefined,
+    args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
+  })
+  try {
+    const p = await browser.newPage({
+      viewport: { width: 844, height: 390 },
+      hasTouch: true,
+      isMobile: true,
+    })
+    const errors = []
+    p.on('pageerror', (e) => errors.push(String(e)))
+    await p.addInitScript(() => {
+      window.requestAnimationFrame = () => 1
+    })
+    await p.goto(process.env.TEST_URL || 'http://127.0.0.1:3000')
+    await p.waitForFunction(() => window.lab, {}, { polling: 100, timeout: 30000 })
+    await p.screenshot({ path: 'test-phone.jpg', quality: 94 })
+    const tap = async (id) => {
+      let b = await p.locator('#' + id).boundingBox()
+      await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2)
+    }
+    const step = async (n) =>
+      p.evaluate((n) => {
+        for (let i = 0; i < n; i++) lab.update()
+      }, n)
+    const active = (id) => p.locator('#' + id).evaluate((el) => el.classList.contains('active'))
+    await tap('push')
+    await step(10)
+    assert.equal(await p.evaluate(() => lab.npc.phase), 'stumble')
+    await tap('reset')
+    await step(1)
+    await tap('slow')
+    assert(await active('slow'))
+    await tap('slow')
+    await tap('use')
+    assert(await p.evaluate(() => lab.npc.soundTime > 1))
+    await tap('run')
+    assert(await active('run'))
+    await tap('run')
+    await tap('duck')
+    await step(25)
+    assert(await p.evaluate(() => lab.camera.position.y < 1))
+    await tap('duck')
+    await tap('jump')
+    await step(20)
+    assert(await p.evaluate(() => lab.camera.position.y > 2))
+    await step(80)
+    await tap('gear')
+    assert(await p.evaluate(() => document.querySelector('dialog').open))
+    await p.evaluate(() => {
+      let quality = document.getElementById('quality')
+      for (let v of ['low', 'high', 'medium']) {
+        quality.value = v
+        quality.onchange()
+        if (lab.renderer.shadowMap.enabled !== (v !== 'low')) throw Error(v)
+      }
+      document.getElementById('settings').close()
+      lab.camera.lookAt(lab.props[4].body.translation().x, 0.17, -0.12)
+    })
+    await tap('grab')
+    assert(await active('grab'))
+    await step(30)
+    await tap('push')
+    await step(1)
+    assert(
+      await p.evaluate(
+        () =>
+          !document.querySelector('#grab').classList.contains('active') &&
+          lab.props[4].body.linvel().z < -2,
+      ),
+    )
+    const cdp = await p.context().newCDPSession(p)
+    const touch = async (type, touchPoints) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const b = await p.locator('#stick').boundingBox()
+    const x = b.x + b.width / 2,
+      y = b.y + b.height / 2
+    const old = await p.evaluate(() => lab.camera.rotation.y)
+    await touch('touchStart', [
+      { id: 1, x, y },
+      { id: 2, x: 565, y: 90 },
+    ])
+    await touch('touchMove', [
+      { id: 1, x, y: y - 30 },
+      { id: 2, x: 612, y: 122 },
+    ])
+    await step(25)
+    assert(await p.evaluate((a) => lab.camera.rotation.y !== a && lab.camera.position.z < 2.3, old))
+    await touch('touchEnd', [])
+    await p.evaluate(() => {
+      lab.camera.position.set(4.1, 1.47, 0)
+      lab.camera.rotation.set(0, 0, 0)
+    })
+    await p.keyboard.down('w')
+    await step(125)
+    await p.keyboard.up('w')
+    assert(await p.evaluate(() => lab.camera.position.y > 3.4))
+    await step(60)
+    await tap('reset')
+    await p.evaluate(() => lab.camera.position.set(0, 1.47, 1.06))
+    await tap('focus')
+    await step(20)
+    assert(await active('focus'))
+    await p.touchscreen.tap(422, 195)
+    await step(35)
+    assert.equal(await p.evaluate(() => lab.npc.trauma.level('nose')), 1)
+    await tap('strike')
+    await step(35)
+    assert.equal(await p.evaluate(() => lab.npc.trauma.level('nose')), 2)
+    assert.match(await p.locator('#result').textContent(), /НосСсадина/)
+    assert.equal(await p.locator('#history li').count(), 2)
+    await tap('reset')
+    assert.equal(await p.locator('#history li').count(), 0)
+    assert.equal(await p.evaluate(() => lab.npc.trauma.marks.length), 0)
+    await step(20)
+    const punch = await p.locator('#strike').boundingBox()
+    for (let i = 0; i < 2; i++) {
+      await touch('touchStart', [{ id: 1, x: punch.x + punch.width / 2, y: punch.y + punch.height / 2 }])
+      await p.waitForTimeout(660)
+      await touch('touchEnd', [])
+      await step(28)
+    }
+    assert.equal(await p.locator('#condition').textContent(), 'НОКАУТ')
+    await step(590)
+    assert.equal(await p.evaluate(() => lab.npc.phase), 'idle')
+    assert.deepEqual(errors, [])
+    console.log('PASS mobile controls and camera, no runtime errors')
+  } finally {
+    await browser.close()
+  }
+})()
