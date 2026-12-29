@@ -480,7 +480,7 @@ input {
 #history li:first-child {
   color: #ffcb60;
 }
-#spawn,
+#tools button,
 #modes button {
   width: auto;
   height: 34px;
@@ -490,7 +490,9 @@ input {
   font-weight: bold;
   background: #182125de;
 }
-#spawn {
+#tools {
+  display: flex;
+  gap: 7px;
   position: absolute;
   right: var(--right);
   top: calc(var(--top) + 52px);
@@ -502,4 +504,21 @@ input {
 }
 #modes #enemy {
   color: #ffa082;
+}
+#tools #knife {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#knife svg {
+  width: 18px;
+  height: 18px;
+}
+#tools #knife.active {
+  background: #ffc044;
+  color: #201a12;
+  border-color: #ffe1a3;
+}
+#modes #friend {
+  color: #96efad;
 }

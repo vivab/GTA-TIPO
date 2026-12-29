@@ -9,8 +9,8 @@
     <meta name="theme-color" content="#262827" />
     <title>Kinetic — Лаборатория движения</title>
     <link rel="icon" href="data:," />
-    <script type="module" crossorigin src="./assets/index-ByVLv8sJ.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BVMBxrJ7.css">
+    <script type="module" crossorigin src="./assets/index-TaJ4WqwQ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Bwc_BrmC.css">
   </head>
   <body>
     <canvas id="view"></canvas>
@@ -29,18 +29,25 @@
         <div id="stick"><div id="knob"></div></div>
       </div>
       <div id="actions"></div>
-      <button id="spawn">＋ NPC</button>
+      <div id="tools">
+        <button id="knife" title="Кухонный нож (K)" aria-label="Кухонный нож" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M3 21l-1-2 6-6 3 3-6 6zM9 12l9-9 4-1c-1 6-4 10-9 14z" /></svg
+          >Нож
+        </button>
+        <button id="spawn">＋ NPC</button>
+      </div>
       <div id="result" aria-live="polite"></div>
       <div id="condition"></div>
     </div>
     <dialog id="modes">
       <header>Генератор NPC<button onclick="this.closest('dialog').close()">×</button></header>
       <p>
-        Выберите персонажа и коснитесь пола или ступеньки. В комнате помещаются четыре NPC. Агрессор
-        преследует мирных NPC и игнорирует игрока.
+        Выберите персонажа и коснитесь пола или ступеньки. В комнате помещаются четыре NPC. Дружелюбные в
+        зелёном защищают мирных от агрессоров в красном. Игрока никто не атакует.
       </p>
-      <button id="peace">Обычный</button><button id="enemy">Агрессор</button
-      ><button id="off">Убрать генератор</button><button id="clearRoom">Начать заново</button>
+      <button id="peace">Обычный</button><button id="friend">Дружелюбный</button
+      ><button id="enemy">Агрессор</button><button id="off">Убрать генератор</button
+      ><button id="clearRoom">Начать заново</button>
     </dialog>
     <dialog id="settings">
       <header>Настройки<button id="close" aria-label="Закрыть">×</button></header>
@@ -60,8 +67,9 @@
         ладонь для броска. Касание (Q) — окликнуть человека или коснуться предмета.
       </p>
       <p>
-        Кулак (H) — удар. Удерживайте 0,6 с для сильного удара. Вблизи можно коснуться конкретного места
-        на теле. Приближение (Z) удерживает лицо в кадре. Дистанция удара до 1,8 м.
+        Нож (K) — взять или убрать кухонный нож. Жёлтая кнопка (H) — удар. Удерживайте 0,6 с для сильного
+        удара. Вблизи можно коснуться конкретного места на теле. Приближение (Z) удерживает лицо в кадре.
+        Дистанция удара до 1,8 м.
       </p>
       <p>
         Удар по лежащему NPC задерживает подъём. Если до него далеко, подойдите и присядьте. Когда NPC

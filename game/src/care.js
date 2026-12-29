@@ -4,13 +4,13 @@ import { isHead } from './impact.js'
 // Keep the contact in bone space so a hand follows the wound as the body turns.
 export function respond(n, hit) {
   if (!hit.world || !n.b[hit.bone]) return n.care
-  if (n.care?.bleeding && n.care.age < 5 && hit.stage < 3) return n.care
+  const bleeding = (hit.mark?.stage ?? hit.stage) >= 3
+  if (n.care?.bleeding && n.care.age < 5 && !bleeding) return n.care
   const side = hit.point.x > 0 ? '_l' : '_r'
   const other = (s) => (s === '_l' ? '_r' : '_l')
   const onArm = /^(arm|forearm|hand)$/.test(hit.zone)
   let hand = onArm ? other(side) : side
   if (!onArm && n.health.arms[hand]) hand = other(hand)
-  const bleeding = hit.stage >= 3
   return {
     hand,
     bone: hit.bone,

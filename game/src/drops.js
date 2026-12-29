@@ -2,7 +2,7 @@ import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { ground } from './room.js'
 const V = T.Vector3
-const MAX_DROPS = 64,
+const MAX_DROPS = 128,
   MAX_SPOTS = 1024
 const down = new V(0, -1, 0)
 
@@ -80,9 +80,23 @@ export class Drops {
     this.flying = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
+  spit() {
+    const head = this.npc.b.head
+    const mouth = head.localToWorld(new V(0, -0.031, 0.127))
+    const forward = new V(0, -0.17, 1).transformDirection(head.matrixWorld)
+    for (let i = 0; i < 17 && this.flying.length < MAX_DROPS; i++) {
+      const v = forward.clone().multiplyScalar(1.1 + Math.random() * 1.7)
+      v.addScaledVector(new V().randomDirection(), 0.09 + 0.26 * Math.random())
+      this.flying.push({ p: mouth.clone(), v, r: 0.002 + Math.random() * 0.004 })
+    }
+  }
   splash(hit, dir) {
-    if (hit.stage < 3 || ['Hair', 'Shoes'].includes(hit.surface)) return
-    const force = Math.min(1, 0.32 + hit.charge * 0.48 + (hit.severity || 0) * 0.014)
+    const stage = hit.mark?.stage ?? hit.stage
+    if (stage < 3 || hit.mark?.delay > 0 || ['Hair', 'Shoes'].includes(hit.surface)) return
+    const force = Math.min(
+      1,
+      (hit.sharp ? 0.81 : 0.51) + hit.charge * 0.48 + (hit.severity || 0) * 0.014,
+    )
     const axis = dir.clone().normalize().negate()
     const start = hit.world.clone().addScaledVector(axis, 0.012)
     if (hit.tooth) {
@@ -95,7 +109,7 @@ export class Drops {
       t.v.x += hit.tooth === 1 ? -0.53 : 0.53
     }
     const cloth = hit.surface === 'Sport'
-    const count = Math.floor((cloth ? 7 : 13) * force * (hit.stage === 4 ? 1.5 : 1))
+    const count = Math.floor((hit.sharp ? 34 : cloth ? 10 : 24) * force * (stage === 4 ? 1.45 : 1))
     const floor = ground(start.x, start.z)
     for (let i = 0; i < count && this.flying.length < MAX_DROPS; i++) {
       const side = new V().randomDirection()
@@ -105,7 +119,7 @@ export class Drops {
       v.y += 0.21
       v.multiplyScalar((cloth ? 0.63 : 1) * (0.72 + Math.random() * 1.14) * force)
       if (start.y - floor < 0.24) v.y = Math.abs(v.y)
-      const r = 0.0016 + 0.0039 * Math.random() ** 2
+      const r = 0.0019 + 0.0052 * Math.random() ** 2
       this.flying.push({ p: start.clone(), v, r })
     }
   }
@@ -116,7 +130,7 @@ export class Drops {
     const lateral = Math.hypot(v.x, v.z)
     const stretch = Math.min(2.4, 1 + lateral / Math.max(0.7, Math.abs(v.y)))
     t.rotation.set(-Math.PI / 2, 0, -Math.atan2(v.z, v.x) + 0.33 * (Math.random() - 0.5))
-    t.scale.set(r * (8 + Math.random() * 4) * stretch, r * (7 + Math.random() * 3), 1)
+    t.scale.set(r * (10 + Math.random() * 5) * stretch, r * (9 + Math.random() * 4), 1)
     this.spots.setColorAt(this.cursor, new T.Color().setScalar(0.64 + Math.random() * 0.62))
     this.spots.instanceColor.needsUpdate = true
     t.updateMatrix()
@@ -145,7 +159,8 @@ export class Drops {
       }
     }
     for (const m of this.npc.trauma.marks) {
-      if (m.stage < 3 || m.fresh > (m.cloth ? 4 : 10)) continue
+      const duration = m.sharp ? 70 : m.stage === 4 ? 54 : m.cloth ? 25 : 34
+      if (m.stage < 3 || m.delay > 0 || m.fresh > duration) continue
       const { bone, inv } = this.transforms.get(m.bone)
       const frame = new T.Matrix4().multiplyMatrices(bone.matrixWorld, inv)
       const n = m.normal
@@ -171,13 +186,22 @@ export class Drops {
           .distanceTo(this.npc.b[care.bone].localToWorld(care.local.clone())) < 0.165
       m.bleedIn -= dt * (pressing ? 0.18 : 1)
       if (m.bleedIn > 0 || this.flying.length >= MAX_DROPS) continue
-      m.bleedIn = (m.stage === 4 ? 0.22 : 0.41) * (1 + m.fresh * 0.5) * (0.8 + Math.random() * 0.43)
+      const interval = m.sharp ? 0.12 : m.stage === 4 ? 0.17 : 0.28
+      m.bleedIn =
+        interval *
+        (1 + 7 * (m.fresh / duration) ** 1.4) *
+        (m.cloth ? 1.55 : 1) *
+        (0.73 + Math.random() * 0.54)
       const normal = n.clone().transformDirection(frame)
       const p = m.center.clone().applyMatrix4(frame).addScaledVector(normal, 0.01)
       const v = normal.multiplyScalar(0.16 + Math.random() * 0.24)
       v.x += (Math.random() - 0.5) * 0.24
       v.z += (Math.random() - 0.5) * 0.24
-      this.flying.push({ p, v, r: (m.stage === 4 ? 0.005 : 0.003) * (0.82 + Math.random() * 0.58) })
+      this.flying.push({
+        p,
+        v,
+        r: (m.sharp ? 0.0068 : m.stage === 4 ? 0.0058 : 0.0042) * (0.82 + Math.random() * 0.58),
+      })
     }
     const t = this.temp
     let count = 0

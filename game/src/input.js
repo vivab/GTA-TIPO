@@ -46,6 +46,7 @@ export function controls(act, look) {
     KeyE: 'grab',
     KeyF: 'push',
     KeyH: 'strike',
+    KeyK: 'knife',
     KeyZ: 'focus',
     KeyR: 'reset',
     KeyT: 'slow',
@@ -91,6 +92,7 @@ export function controls(act, look) {
       }
     }
   }
+  $('knife').onclick = () => act('knife')
   window.onkeydown = (e) => {
     if (document.querySelector('dialog[open]')) return
     keys[e.code] = true

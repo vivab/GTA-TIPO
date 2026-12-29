@@ -743,3 +743,145 @@ test('new marks cannot evict older ones even at the shader limit', async () => {
   assert.equal(add(0).mark, first)
   assert.equal(first.center.x, 0)
 })
+test('player stops at a crate, slides along its face and can back out without camera shake', async () => {
+  const { PlayerMotion } = await import('../src/movement.js')
+  const world = new R.World(new V(0, -9.81, 0))
+  const col = world.createCollider(R.ColliderDesc.cuboid(0.38, 0.37, 0.38).setTranslation(0, 0.37, 0))
+  const box = { col }
+  const movement = new PlayerMotion(R, [box], [])
+  const run = new V(0, 0, -5)
+  let p = new V(0, 1.47, 1.3)
+  const move = (v = run, held = null) => {
+    p = movement.step(p, v, [], held, false, 1 / 60)
+  }
+  for (let i = 0; i < 30; i++) move()
+  near(p.z, 0.631, 0.002)
+  const at = p.clone()
+  for (let i = 0; i < 100; i++) move()
+  assert.ok(at.distanceTo(p) < 0.0003 && Math.abs(movement.bob) < 0.0001)
+  for (let i = 0; i < 4; i++) move(new V(3, 0, -3))
+  assert.ok(p.x > 0.18 && p.z > 0.625)
+  move(new V(0, 0, 4))
+  assert.ok(p.z > 0.68)
+  p.set(0, 1.47, 0.5)
+  move(new V())
+  near(p.z, 0.5)
+  move(new V(0, 0, 4))
+  assert.ok(p.z > 0.55)
+  move(run, box)
+  assert.ok(p.z < 0.5)
+  world.free()
+})
+test('a friendly NPC targets an aggressor and leaves peaceful NPCs alone', async () => {
+  const { npc, world } = await create()
+  const { fight } = await import('../src/actors.js')
+  async function add(x, z) {
+    const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+    const n = new Person(new Scene(), scene, world, R, [])
+    n.home = new V(x, 0, z)
+    n.reset()
+    return n
+  }
+  const ally = await add(1, 0)
+  ally.friendly = true
+  fight(ally, [npc, ally], 1 / 60)
+  assert.equal(ally.enemy, null)
+  const aggressor = await add(1, 1.52)
+  aggressor.hostile = true
+  const group = [npc, ally, aggressor]
+  for (let i = 0; i < 240 && !aggressor.health.total; i++) {
+    for (const a of group) {
+      fight(a, group, 1 / 60)
+      a.tick(1 / 60, new V(0, 1.47, 4))
+    }
+    world.step()
+    for (const a of group) a.sync()
+  }
+  assert.ok(aggressor.health.total > 0)
+  assert.equal(npc.health.total, 0)
+  aggressor.trauma.sleep = 5
+  fight(ally, group, 1 / 60)
+  assert.equal(ally.enemy, null)
+  assert.equal(ally.attackPoint, null)
+  world.free()
+})
+test('fabric tears dry, then seeps only where repeatedly damaged', async () => {
+  const { npc, world, step } = await create()
+  const { Drops } = await import('../src/drops.js')
+  const drops = new Drops(new Scene(), npc)
+  step(15)
+  const dir = new V(0, 0, -1)
+  const hit = pick(npc.root, new V(0.06, 1.31, 1), dir)
+  const record = (h) => npc.trauma.record(h, 0, npc.state)
+  assert.equal(hit.surface, 'Sport')
+  assert.equal(record(hit).event, 'Потёртость')
+  assert.equal(record(hit).event, 'Разрыв ткани')
+  for (let i = 0; i < 3; i++) {
+    const dry = record(hit)
+    assert.equal(dry.mark.stage, 2)
+    drops.splash(dry, dir)
+  }
+  const seep = record(hit)
+  assert.equal(seep.mark.stage, 3)
+  drops.splash(seep, dir)
+  assert.equal(drops.flying.length, 0)
+  npc.trauma.tick(1)
+  drops.tick(1 / 60)
+  assert.equal(seep.mark.flowAge, 0)
+  assert.equal(record({ ...hit, point: hit.point.clone().add(new V(-0.09, 0, 0)) }).mark.stage, 1)
+  for (let i = 0; i < 900; i++) {
+    npc.trauma.tick(1 / 60)
+    drops.tick(1 / 60)
+  }
+  assert.ok(drops.spots.count > 10)
+  const count = drops.spots.count
+  for (let i = 0; i < 300; i++) {
+    npc.trauma.tick(1 / 60)
+    drops.tick(1 / 60)
+  }
+  assert.ok(drops.spots.count > count)
+  world.free()
+})
+test('blade opens a cut, keeps dripping and does not add blunt fracture load', async () => {
+  const { npc, world, step } = await create()
+  const { Drops } = await import('../src/drops.js')
+  const drops = new Drops(new Scene(), npc)
+  step(20)
+  const hit = { ...headRay(npc, 0.042, 1.645), weapon: 'knife' }
+  const impact = npc.trauma.record(hit, 0, npc.state)
+  assert.equal(impact.event, 'Порез')
+  assert.equal(npc.trauma.regions.get(hit.key).blunt, 0)
+  assert.ok(impact.mark.sharp)
+  drops.splash(impact, new V(0, 0, -1))
+  assert.ok(drops.flying.length >= 22)
+  for (let i = 0; i < 1300; i++) {
+    npc.trauma.tick(1 / 60)
+    drops.tick(1 / 60)
+  }
+  const count = drops.spots.count
+  for (let i = 0; i < 600; i++) {
+    npc.trauma.tick(1 / 60)
+    drops.tick(1 / 60)
+  }
+  assert.ok(drops.spots.count > count + 5)
+  world.free()
+})
+test('mouth reaction pauses while unconscious and emits once from the face', async () => {
+  const { npc, world, step } = await create()
+  const { Drops } = await import('../src/drops.js')
+  npc.blood = new Drops(new Scene(), npc)
+  step(20)
+  const mouth = headRay(npc, 0.002, 1.604)
+  for (let i = 0; i < 3; i++) npc.trauma.record(mouth, 0, npc.state)
+  npc.trauma.sleep = 2
+  npc.state.consciousness = 0
+  step(90)
+  assert.equal(npc.blood.flying.length, 0)
+  assert.equal(npc.trauma.spitPose, 0)
+  step(175)
+  assert.equal(npc.blood.flying.length, 17)
+  assert.ok(npc.trauma.spitCooldown > 0)
+  step(100)
+  assert.equal(npc.blood.flying.length, 17)
+  world.free()
+})

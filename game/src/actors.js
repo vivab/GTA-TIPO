@@ -2,19 +2,20 @@ import * as T from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { pick } from './impact.js'
 const V = T.Vector3
-export function copyRig(model, hostile) {
+export function copyRig(model, hostile, friendly = false) {
   const rig = clone(model)
   rig.traverse((o) => {
     if (!o.isMesh) return
     o.material = o.material.clone()
     if (['Skin', 'Lashes'].includes(o.material.name)) o.geometry = o.geometry.clone()
+    if (friendly && o.material.name === 'Sport') o.material.color.setRGB(0.62, 1.55, 0.29)
     if (hostile && o.material.name === 'Sport') o.material.color.setRGB(3.2, 0.26, 0.18)
   })
   return rig
 }
 export function fight(a, actors, dt) {
   a.cool -= dt
-  if (!a.hostile) return
+  if (!a.hostile && !a.friendly) return
   a.enemy = a.attackPoint = null
   a.bend = 0
   if (a.phase !== 'idle' || (a.health.arms._l && a.health.arms._r)) {
@@ -24,7 +25,7 @@ export function fight(a, actors, dt) {
   let nearest = Infinity,
     target
   for (const n of actors) {
-    if (n.hostile || n.health.dead || n.trauma.sleep > 0) continue
+    if (!!n.hostile === !!a.hostile || n.health.dead || n.trauma.sleep > 0) continue
     const aim = n.b.spine_03.getWorldPosition(new V())
     const dist = aim.clone().sub(a.root.position).setY(0).length()
     if (dist < nearest) {

@@ -1,3 +1,5 @@
+import { kitchenKnife } from './knife.js'
+import { PlayerMotion } from './movement.js'
 import { defend } from './defense.js'
 import { copyRig, fight, scanner } from './actors.js'
 import { status } from './health.js'
@@ -37,10 +39,24 @@ async function start() {
   world.timestep = step
   world.numSolverIterations = 8
   const { props, sun, supports } = makeRoom(scene, world, R)
+  const motion = new PlayerMotion(R, props, supports)
   let npc = new Person(scene, copyRig(gltf.scene, false), world, R, props, supports)
   scene.add(camera)
   const blood = new Drops(scene, npc)
   const fist = makeFist(npc.root, camera)
+  const knife = kitchenKnife(camera, fist.makeHand())
+  function equip(on) {
+    pending = null
+    fist.reset()
+    knife.equip(on)
+    $('knife').classList.toggle('active', on)
+    $('knife').setAttribute('aria-pressed', String(on))
+    $('strike').title = on ? 'Удар ножом' : 'Удар кулаком'
+    $('strike').setAttribute('aria-label', $('strike').title)
+    $('strike')
+      .querySelector('path')
+      .setAttribute('d', on ? $('knife').querySelector('path').getAttribute('d') : fistPath)
+  }
   const actors = [npc],
     tool = scanner(camera)
   fist.grip(tool)
@@ -50,16 +66,17 @@ async function start() {
     mode = null
   $('spawn').onclick = () => $('modes').showModal()
   $('clearRoom').onclick = () => location.reload()
-  for (const key of ['peace', 'enemy', 'off'])
+  for (const key of ['peace', 'friend', 'enemy', 'off'])
     $(key).onclick = () => {
       mode = key === 'off' ? null : key
       focusOn(false)
       tool.visible = !!mode
+      if (mode) equip(false)
       if (mode && carry.held) {
         carry.grab(null)
         $('grab').classList.remove('active')
       }
-      $('spawn').textContent = mode ? (mode === 'enemy' ? 'Агрессор' : 'Обычный') : '＋ NPC'
+      $('spawn').textContent = mode ? $(mode).textContent : '＋ NPC'
       $('modes').close()
       if (mode) message('Коснитесь пола или ступеньки')
     }
@@ -93,9 +110,17 @@ async function start() {
       }
     }
     if (!found) return message('Здесь недостаточно места для NPC')
-    const n = new Person(scene, copyRig(gltf.scene, mode === 'enemy'), world, R, props, supports)
+    const n = new Person(
+      scene,
+      copyRig(gltf.scene, mode === 'enemy', mode === 'friend'),
+      world,
+      R,
+      props,
+      supports,
+    )
     n.home = p
     n.hostile = mode === 'enemy'
+    n.friendly = mode === 'friend'
     n.id = actors.length + 1
     n.reset()
     n.blood = new Drops(scene, n)
@@ -158,7 +183,6 @@ async function start() {
     run = false,
     base = 0,
     vy = 0,
-    clock = 0,
     notice = 0,
     audio
   const velocity = new V()
@@ -219,6 +243,7 @@ async function start() {
       carry.swing(power, dir)
       return
     }
+    const weapon = knife.equipped ? knife : fist
     let hit, who
     for (const n of actors) {
       const h = pick(n.root, camera.position, dir, hit?.distance ?? 4.5)
@@ -230,7 +255,7 @@ async function start() {
 
     if (who?.trauma.wait > 0) return
     if (!hit || hit.distance > 1.8) {
-      fist.swing(dir, power, !!carry.actor)
+      weapon.swing(dir, power, !!carry.actor)
       message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
       return
     }
@@ -245,17 +270,26 @@ async function start() {
       (col) => !who.body.parts.some((p) => p.col.handle === col.handle),
     )
     if (obstruction) {
-      fist.swing(dir, power, !!carry.actor)
+      weapon.swing(dir, power, !!carry.actor)
       message('Путь закрыт')
       return
     }
-    const side = fist.swing(dir, power, !!carry.actor)
+    const side = weapon.swing(dir, power, !!carry.actor)
     npc = who
     const local = who.b[hit.bone].worldToLocal(hit.world.clone())
-    pending = { who, hit, local, side, dir, power, ticks: 6 + Math.round(power * 2) }
+    pending = {
+      knife: knife.equipped,
+      who,
+      hit,
+      local,
+      side,
+      dir,
+      power,
+      ticks: 6 + Math.round(power * 2),
+    }
   }
   function contactStrike() {
-    const { who, hit, local, side, dir, power } = pending
+    const { who, hit, local, side, dir, power, knife: sharp } = pending
     pending = null
     // Re-test the moving target at contact. A raised forearm can now block mid-swing.
     const point = who.b[hit.bone].localToWorld(local)
@@ -274,6 +308,7 @@ async function start() {
       (c) => !who.body.parts.some((p) => p.col.handle === c.handle),
     )
     if (obstacle) return message('Путь закрыт')
+    if (sharp) touch.weapon = 'knife'
     const lateral = new V(-side, 0, 0).applyQuaternion(camera.quaternion)
     who.strike(touch, dir.addScaledVector(lateral, 0.08 + power * 0.22).normalize(), power)
   }
@@ -282,7 +317,7 @@ async function start() {
       const row = document.createElement('li')
       row.textContent = [
         actors.length > 1 ? '№' + npc.id : '',
-        propNames[result.source],
+        result.sharp ? 'Кухонный нож' : propNames[result.source],
         result.label,
         result.event,
         npc.health.dead
@@ -298,7 +333,11 @@ async function start() {
       $('history').prepend(row)
       if ($('history').children.length > 8) $('history').lastChild.remove()
       const label = document.createElement('b')
-      label.textContent = result.source ? propNames[result.source] + ' · ' + result.label : result.label
+      label.textContent = result.sharp
+        ? 'Нож · ' + result.label
+        : result.source
+          ? propNames[result.source] + ' · ' + result.label
+          : result.label
       $('result').replaceChildren(label, document.createTextNode(result.event))
       resultUntil = performance.now() + 2300
       notice = 0
@@ -318,6 +357,12 @@ async function start() {
       case 'strike':
         strike(clamp(duration / 620, 0, 1), screen)
         break
+      case 'knife':
+        if (mode) $('off').click()
+        if (carry.held) carry.grab(null)
+        equip(!knife.equipped)
+        message(knife.equipped ? 'Кухонный нож · нажмите кнопку удара' : 'Кулаки')
+        break
       case 'gear':
         $('settings').showModal()
         break
@@ -329,6 +374,7 @@ async function start() {
         if (carry.actor) carry.grab(null)
         npc = aimed || npc
         npc.reset()
+        if (knife.equipped) knife.equip(true)
         fist.reset()
         npc.blood.reset()
         pending = null
@@ -356,6 +402,7 @@ async function start() {
         }
         break
       case 'grab': {
+        if (knife.equipped) equip(false)
         if (mode) $('off').click()
         const ray = new R.Ray(camera.position, dir)
         const h = world.castRay(ray, 3.65, true)
@@ -404,6 +451,7 @@ async function start() {
     camera.rotation.y -= dx * speed
     camera.rotation.x = clamp(camera.rotation.x - dy * speed, -1.47, 1.47)
   })
+  const fistPath = $('strike').querySelector('path').getAttribute('d')
   function update() {
     const dt = step,
       c = camera.position
@@ -413,34 +461,7 @@ async function start() {
       .applyAxisAngle(new V(0, 1, 0), camera.rotation.y)
       .multiplyScalar(duck ? 1.41 : run || keys.ShiftLeft ? 5 : 2.55)
     velocity.lerp(input, 0.21)
-    const next = c.clone().addScaledVector(velocity, dt)
-    function obstacle(point, size) {
-      const offset = next.clone().sub(point).setY(0)
-      if (offset.length() < size) next.addScaledVector(offset.normalize(), size - offset.length())
-    }
-    for (const npc of actors) if (npc.phase !== 'fall') obstacle(npc.root.position, 0.47)
-    for (const p of props) {
-      const a = p.body.translation()
-      if (p !== carry.held && a.y + p.size > base && a.y - p.size < c.y + 0.08)
-        obstacle(a, p.size + 0.24)
-    }
-    const [l, h, b, f] = bounds
-    next.x = clamp(next.x, l + 0.34, h - 0.34)
-    next.z = clamp(next.z, b + 0.4, f - 0.34)
-    if (base < 0.96 && next.z > -1.88 && next.z < -0.16 && Math.abs(next.x + 0.76) < 0.23) {
-      if (Math.abs(c.x + 0.76) < 0.23) next.z = c.z
-      else next.x = c.x
-    }
-    if (ground(next.x, next.z) - base > 0.25) next.x = c.x
-    if (
-      next.z < -0.76 &&
-      next.z > -5.8 &&
-      [2.67, 5.53].some((x) => Math.abs(next.x - x) < 0.18) &&
-      base < ground(4, next.z) + 0.92
-    ) {
-      if (c.z >= -0.76) next.z = c.z
-      else next.x = c.x
-    }
+    const next = motion.step(c, velocity, actors, carry.held, duck, dt)
     c.x = next.x
     c.z = next.z
     const floor = ground(c.x, c.z)
@@ -450,13 +471,7 @@ async function start() {
       base = floor
       vy = 0
     }
-    clock += dt * velocity.length() * 4
-    c.y = T.MathUtils.damp(
-      c.y,
-      base + (duck ? 0.94 : 1.47) + Math.sin(clock) * 0.012 * velocity.length(),
-      19,
-      dt,
-    )
+    c.y = T.MathUtils.damp(c.y, base + (duck ? 0.94 : 1.47) + motion.bob, 19, dt)
     carry.update(dt)
     if (pending && --pending.ticks === 0) contactStrike()
     for (const n of actors) {
@@ -474,6 +489,7 @@ async function start() {
     if (aimed && !focus) npc = aimed
     aimFace()
     fist.tick(dt)
+    knife.tick(dt)
     const state = npc.trauma.down
     const condition = npc.grip.current?.latched
       ? 'ДЕРЖИТСЯ'
@@ -541,6 +557,7 @@ async function start() {
       world,
       props,
       carry,
+      knife,
       camera,
       act,
       target,

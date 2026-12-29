@@ -217,6 +217,30 @@ const assert = require('node:assert')
     assert(await p.evaluate(() => !lab.npc.grabbed && !lab.carry.held))
     await tap('reset')
     await step(15)
+    await p.evaluate(() => {
+      lab.camera.position.set(0, 1.47, 1.45)
+      lab.camera.lookAt(0, 1.34, 0)
+    })
+    await tap('knife')
+    assert(await active('knife'))
+    await tap('strike')
+    await step(10)
+    assert(
+      await p.evaluate(
+        () =>
+          lab.knife.equipped &&
+          lab.npc.trauma.last?.sharp &&
+          lab.npc.trauma.last?.mark?.cloth &&
+          lab.blood.flying.length === 0,
+      ),
+    )
+    await step(310)
+    assert(await p.evaluate(() => lab.blood.spots.count > 0))
+    await tap('knife')
+    assert(!(await active('knife')))
+    await tap('reset')
+    await p.evaluate(() => lab.camera.position.set(0, 1.47, 2.77))
+    await step(15)
     await tap('spawn')
     await tap('enemy')
     await p.evaluate(() => lab.camera.lookAt(2, 0, 1))
@@ -245,9 +269,12 @@ const assert = require('node:assert')
       lab.camera.lookAt(-5.4, 0, 13.43)
     })
     await tap('spawn')
-    await tap('peace')
+    await tap('friend')
     await p.touchscreen.tap(422, 195)
     await step(12)
+    assert(
+      await p.evaluate(() => lab.actors[3]?.friendly && !lab.actors[3].hostile && lab.actors[3].enemy),
+    )
     assert(await p.evaluate(() => lab.actors.length === 4 && lab.actors[3].home.z > 12))
     assert.deepEqual(errors, [])
     console.log('PASS mobile controls and camera, no runtime errors')

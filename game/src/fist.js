@@ -92,6 +92,9 @@ export function makeFist(model, camera) {
   let age = 1,
     aim = new V()
   return {
+    makeHand() {
+      return arm.clone()
+    },
     grip(tool) {
       const grip = arm.clone()
       grip.visible = true

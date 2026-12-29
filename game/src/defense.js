@@ -17,7 +17,7 @@ function nearest(n, actors, arms) {
   for (const other of actors) {
     if (other === n || other.health.dead || other.trauma.sleep || !!other.hostile === !!n.hostile)
       continue
-    if (!n.hostile && !other.swingTime && n.threat <= 0 && n.counterTime <= 0) continue
+    if (!n.hostile && !n.friendly && !other.swingTime && n.threat <= 0 && n.counterTime <= 0) continue
     for (const link of other.body.parts) {
       const aim = vec(link.body.worldCom())
       for (const arm of arms) {
@@ -62,7 +62,7 @@ export function defend(n, actors, dt) {
       actors.some(
         (other) =>
           other !== n &&
-          other.hostile &&
+          !!other.hostile !== !!n.hostile &&
           other.swingTime > 0 &&
           n.root.position.distanceTo(other.root.position) < 1.42,
       )

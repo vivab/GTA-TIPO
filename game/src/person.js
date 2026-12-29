@@ -280,6 +280,9 @@ export class Person {
       s.strength = 0
       s.stamina = 0
     }
+    if (injury.updateSpit(dt, !this.health.dead && !injury.sleep && s.consciousness > 0.36)) {
+      this.blood?.spit()
+    }
     this.face()
     if (this.phase === 'fall') {
       // Don't start an animated recovery while the physical torso is still rolling.
@@ -585,6 +588,9 @@ export class Person {
       0.034 * Math.cos(t * 1.1),
     )
     const trauma = this.trauma
+    b.head.rotation.x += 0.23 * trauma.spitPose
+    b.head.rotation.y += 0.32 * trauma.spitPose
+    b.spine_03.rotation.x += 0.09 * trauma.spitPose
     if (trauma.flinch > 0 && trauma.last) {
       const { zone } = trauma.last
       if (isHead(zone) || zone === 'neck') {
