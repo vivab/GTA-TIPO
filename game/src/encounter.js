@@ -115,7 +115,9 @@ export function planCrowd(actors, player) {
   const paths = actors.map((n) => {
     const down = ['fall', 'rise', 'sit'].includes(n.phase)
     const points = down
-      ? proneParts.map((name) => n.b[name].getWorldPosition(new V()))
+      ? proneParts
+          .filter((name) => !n.sections?.loose.has(name))
+          .map((name) => n.b[name].getWorldPosition(new V()))
       : [n.root.position.clone()]
     return { n, points, down }
   })

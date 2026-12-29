@@ -1,11 +1,14 @@
 import { StainField } from './stain-field.js'
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { ground } from './room.js'
+import { ground, bounds } from './room.js'
 const V = T.Vector3
 const MAX_DROPS = 128,
   MAX_SPOTS = 1024
 const down = new V(0, -1, 0)
+const [left, right, back, front] = bounds
+const walls = [new V(1, 0, 0), new V(-1, 0, 0), new V(0, 0, 1), new V(0, 0, -1)]
+const planeNormal = new V(0, 0, 1)
 
 // A small shared alpha mask with a broken rim and satellite specks.
 function spatter() {
@@ -36,6 +39,21 @@ function spatter() {
   map.needsUpdate = true
   return map
 }
+// Taper the rear of a rounded drop and darken its edge. Stretch along
+// velocity at render time without drawing opaque triangles at close range.
+function dropShape() {
+  const geometry = new T.SphereGeometry(1, 7, 5)
+  const p = geometry.attributes.position
+  const colors = []
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i),
+      width = 1 - 0.28 * y
+    p.setXYZ(i, p.getX(i) * width, y, p.getZ(i) * width)
+    colors.push(1 - 0.24 * y, 1 - 0.23 * y, 1 - 0.2 * y)
+  }
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+  return geometry
+}
 export class Drops {
   constructor(scene, npc) {
     this.npc = npc
@@ -45,8 +63,14 @@ export class Drops {
       skeleton.bones.map((b, i) => [b.name, { bone: b, inv: skeleton.boneInverses[i] }]),
     )
     this.particles = new T.InstancedMesh(
-      new T.ConeGeometry(1, 2, 4, 1, false),
-      new T.MeshBasicMaterial({ color: 0x70080b, transparent: true, opacity: 0.83, depthWrite: false }),
+      dropShape(),
+      new T.MeshBasicMaterial({
+        color: 0x73080b,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+      }),
       MAX_DROPS,
     )
     this.spots = new T.InstancedMesh(
@@ -54,7 +78,7 @@ export class Drops {
       new T.MeshStandardMaterial({
         map: spatter(),
         color: 0x55080c,
-        roughness: 0.58,
+        roughness: 0.39,
         alphaTest: 0.12,
         polygonOffset: true,
         polygonOffsetFactor: -2,
@@ -86,6 +110,7 @@ export class Drops {
     this.field?.reset()
     this.spots.material.opacity = 1
     this.flying = []
+    this.outlets = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
   // Sample a cone around the spray axis. Small fast flecks travel further
@@ -118,7 +143,51 @@ export class Drops {
     const forward = new V(0, -0.17, 1).transformDirection(head.matrixWorld)
     this.spray(mouth, forward, 17, 2.6, 0.38)
   }
+  // Sample both moving edges in their own local frames. Initial jets
+  // break into smaller, slower bursts as the two sides move apart.
+  jet(outlet, initial) {
+    const { bone, axis, local, size, age } = outlet
+    const p = bone.localToWorld(local.clone())
+    const aim = axis.clone().transformDirection(bone.matrixWorld)
+    const pressure = Math.exp(-0.32 * age)
+    const floor = ground(p.x, p.z)
+    if (!initial && p.y < floor + 0.125) {
+      // Low outlets feed a pool instead of launching every drop upward.
+      const offset = size * (0.018 + 0.11 * (1 - pressure)) * Math.sqrt(Math.random())
+      const angle = Math.random() * Math.PI * 2
+      this.stain(
+        p.clone().add(new V(Math.sin(angle) * offset, 0, Math.cos(angle) * offset)),
+        (0.009 + 0.011 * Math.random()) * size,
+        down,
+      )
+      if (age > 0.6 && Math.random() > 0.3) {
+        outlet.next = 0.14 + 0.26 * (1 - pressure)
+        return
+      }
+    }
+    const pulse = 0.68 + 0.32 * Math.sin(age * 8)
+    const speed = (initial ? 4.7 : 0.38 + pressure * pulse * 3.4) * (p.y < floor + 0.12 ? 0.66 : 1)
+    aim.y += initial ? 0.14 : -0.53 * (1 - pressure)
+    this.spray(
+      p,
+      aim.normalize(),
+      Math.ceil(size * (initial ? 44 : 2 + pressure * 9)),
+      speed,
+      0.5 + Math.random() * 0.55,
+      Math.sqrt(size) * (initial ? 1.13 : 1.55),
+    )
+    outlet.next = (0.06 + 0.025 * Math.random() + 0.38 * (1 - pressure)) * (size < 0.5 ? 2.4 : 1)
+  }
   splash(hit, dir) {
+    if (this.deadTime >= 120) return
+    if (hit.outlets) {
+      for (const source of hit.outlets) {
+        const outlet = { ...source, age: 0 }
+        this.outlets.push(outlet)
+        this.jet(outlet, true)
+      }
+      return
+    }
     const stage = hit.mark?.stage ?? hit.stage
     if (stage < 3 || hit.mark?.delay > 0 || hit.surface === 'Shoes') return
     const force = Math.min(
@@ -146,8 +215,10 @@ export class Drops {
       this.spray(start, aim.normalize(), Math.ceil(count / 2), speed, 1.15)
     }
   }
-  stain(p, r, v) {
+  stain(p, r, v, wall) {
     if (this.spots.count === MAX_SPOTS) {
+      // The overflow mask represents only horizontal surfaces.
+      if (wall) return
       this.field ??= new StainField(this.scene)
       this.field.stamp(p, r)
       return
@@ -155,9 +226,15 @@ export class Drops {
     const t = this.temp
     t.position.set(p.x, ground(p.x, p.z) + 0.0045, p.z)
     const lateral = Math.hypot(v.x, v.z)
-    const stretch = Math.min(2.4, 1 + lateral / Math.max(0.7, Math.abs(v.y)))
+    const stretch = Math.min(2.22, 1 + lateral / Math.max(1.05, Math.abs(v.y)))
     t.rotation.set(-Math.PI / 2, 0, -Math.atan2(v.z, v.x) + 0.33 * (Math.random() - 0.5))
     t.scale.set(r * (6 + Math.random() * 9) * stretch, r * (5 + Math.random() * 6), 1)
+    if (wall) {
+      t.position.copy(p).addScaledVector(wall, 0.005)
+      t.quaternion.setFromUnitVectors(planeNormal, wall)
+      t.rotateZ((Math.random() - 0.5) * 0.24)
+      t.scale.set(r * 11, r * (13 + 10 * Math.abs(v.y)), 1)
+    }
     this.spots.setColorAt(this.cursor, new T.Color().setScalar(0.64 + Math.random() * 0.62))
     this.spots.instanceColor.needsUpdate = true
     t.updateMatrix()
@@ -195,6 +272,11 @@ export class Drops {
       return
     }
     this.spots.material.opacity = opacity
+    for (const outlet of this.outlets) {
+      outlet.age += dt
+      outlet.next -= dt
+      if (outlet.next <= 0 && this.flying.length < MAX_DROPS) this.jet(outlet, false)
+    }
     for (const m of this.npc.trauma.marks) {
       const duration = m.sharp ? 70 : m.stage === 4 ? 54 : m.cloth ? 25 : 34
       if (m.stage < 3 || m.delay > 0) continue
@@ -240,16 +322,38 @@ export class Drops {
     let count = 0
     for (let i = this.flying.length - 1; i >= 0; i--) {
       const { p, v, r } = this.flying[i]
+      // Finer particles decelerate faster. Intersect the actual path
+      // with the floor or wall so the imprint stays at first contact.
+      v.multiplyScalar(1 / (1 + (dt * 0.00019 * v.length()) / r))
       v.y -= 9.81 * dt
       p.addScaledVector(v, dt)
-      if (p.y <= ground(p.x, p.z) + r) {
-        this.stain(p, r, v)
+      let wall,
+        overshoot = 0
+      if (p.x < left) {
+        wall = walls[0]
+        overshoot = left - p.x
+      } else if (p.x > right) {
+        wall = walls[1]
+        overshoot = p.x - right
+      } else if (p.z < back) {
+        wall = walls[2]
+        overshoot = back - p.z
+      } else if (p.z > front) {
+        wall = walls[3]
+        overshoot = p.z - front
+      }
+      const h = ground(p.x, p.z) + r
+      const floorTime = p.y <= h && v.y < 0 ? Math.min(dt, (p.y - h) / v.y) : -1
+      const wallTime = wall ? Math.min(dt, overshoot / Math.max(0.0001, -v.dot(wall))) : -1
+      if (wall || floorTime >= 0) {
+        p.addScaledVector(v, -Math.max(floorTime, wallTime))
+        this.stain(p, r, v, wallTime > floorTime ? wall : null)
         this.flying.splice(i, 1)
         continue
       }
       t.position.copy(p)
       t.quaternion.setFromUnitVectors(down, v.clone().normalize())
-      t.scale.set(r, Math.min(0.034, r + v.length() * 0.0055), r)
+      t.scale.set(r, Math.min(0.023, r + v.length() * 0.0034), r)
       t.updateMatrix()
       this.particles.setMatrixAt(count++, t.matrix)
     }

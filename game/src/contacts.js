@@ -1,7 +1,7 @@
 import { Vector3 as V, Quaternion as Q, MathUtils } from 'three'
 import { pick, identify } from './impact.js'
 
-export const propNames = { box: 'Ящик', ball: 'Мяч', rod: 'Стержень' }
+export const propNames = { fall: 'Падение', box: 'Ящик', ball: 'Мяч', rod: 'Стержень' }
 const typeOf = (p) => p.type || (p.size > 0.25 ? 'box' : 'ball')
 const vec = (a) => new V().copy(a)
 
@@ -16,9 +16,11 @@ export class PropContacts {
     this.reset()
   }
   reset() {
+    this.landingLock = 0
     this.motion = new Map()
   }
   before(dt) {
+    this.landingLock = Math.max(0, this.landingLock - dt)
     for (const prop of this.npc.props) {
       let m = this.motion.get(prop)
       if (!m) {
@@ -48,14 +50,48 @@ export class PropContacts {
     const surface = /^(head|neck|lowerarm|hand)/.test(link.name) ? 'Skin' : 'Sport'
     return { ...identify(point, surface), point, normal, world: contact, bone: link.name, surface }
   }
+  // Measure incoming normal speed before Rapier resolves the contact.
+  // Resting bodies, sliding, props and contacts between limbs are excluded.
+  landing() {
+    const n = this.npc
+    if (this.landingLock > 0 || n.phase !== 'fall' || n.health.dead || n.age < 0.12) return
+    let best
+    for (const link of this.links.values()) {
+      if (link.detached || !link.previousVelocity || link.previousVelocity.lengthSq() < 2.75 ** 2)
+        continue
+      this.world.contactPairsWith(link.col, (other) => {
+        const obstacle = other.parent()
+        if (obstacle && !obstacle.isFixed()) return
+        this.world.contactPair(link.col, other, (manifold, flipped) => {
+          const dir = vec(manifold.normal()).multiplyScalar(flipped ? -1 : 1)
+          const speed = link.previousVelocity.dot(dir)
+          if (speed < 2.75 || dir.y > -0.45) return
+          for (let i = 0; i < manifold.numSolverContacts(); i++) {
+            if (manifold.solverContactDist(i) > 0.006) continue
+            const score = speed * (link.name === 'head' ? 1.17 : link.mass > 4 ? 1 : 0.78)
+            if (!best || score > best.score)
+              best = { link, dir, speed, score, point: vec(manifold.solverContactPoint(i)) }
+          }
+        })
+      })
+    }
+    if (!best) return
+    const { link, dir, speed, point } = best
+    const hit = this.surface(link, point, dir.clone().negate())
+    hit.source = 'fall'
+    hit.severity = Math.min(9, (speed - 2.75) * 1.25)
+    this.landingLock = 0.65
+    n.strike(hit, dir.negate(), MathUtils.clamp((speed - 2.75) / 6, 0, 1))
+  }
   after() {
+    this.landing()
     for (const [prop, m] of this.motion) {
       if (m.lock > 0 || prop.body.isSleeping() || (prop.held && !prop.swing)) continue
       if (m.v.lengthSq() < 1 && m.w.lengthSq() < 5) continue
       let best = null
       this.world.contactPairsWith(prop.col, (col) => {
         const link = this.links.get(col.handle)
-        if (!link) return
+        if (!link || link.detached) return
         this.world.contactPair(prop.col, col, (manifold, flipped) => {
           const dir = vec(manifold.normal()).multiplyScalar(flipped ? -1 : 1)
           for (let i = 0; i < manifold.numSolverContacts(); i++) {

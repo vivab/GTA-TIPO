@@ -33,6 +33,13 @@ export class Carry {
       this.message('Захват NPC · ещё раз, чтобы отпустить')
       return
     }
+    if (prop?.detached) {
+      this.held = prop
+      prop.held = true
+      this.timer = 0
+      this.message('Захват · ладонь — бросок')
+      return
+    }
     if (!prop?.size) {
       this.message('Наведите прицел на предмет или NPC')
       return
@@ -74,7 +81,7 @@ export class Carry {
     const p = this.held
     if (!p) return
     this.timer = Math.max(0, this.timer - dt)
-    if (this.actor) {
+    if (this.actor || p.detached) {
       // A force-limited spring lets the rest of the ragdoll trail the held joint.
       const offset = new V(-0.14, -0.12, -1.03)
         .applyQuaternion(this.camera.quaternion)

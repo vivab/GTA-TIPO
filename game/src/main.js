@@ -272,7 +272,7 @@ async function start() {
       undefined,
       undefined,
       undefined,
-      (col) => !who.body.parts.some((p) => p.col.handle === col.handle),
+      (col) => !who.sections.owns(col) && !who.body.parts.some((p) => p.col.handle === col.handle),
     )
     if (obstruction) {
       weapon.swing(dir, power, !!carry.actor)
@@ -310,7 +310,7 @@ async function start() {
       undefined,
       undefined,
       undefined,
-      (c) => !who.body.parts.some((p) => p.col.handle === c.handle),
+      (c) => !who.sections.owns(c) && !who.body.parts.some((p) => p.col.handle === c.handle),
     )
     if (obstacle) return message('Путь закрыт')
     if (sharp) touch.weapon = 'knife'
@@ -387,7 +387,7 @@ async function start() {
         $('slow').lastChild.textContent = slow ? '¼×' : '1×'
         break
       case 'reset':
-        if (carry.actor) carry.grab(null)
+        if (carry.actor || carry.held?.detached) carry.grab(null)
         npc = aimed || npc
         npc.reset()
         if (knife.equipped) knife.equip(true)
@@ -435,7 +435,7 @@ async function start() {
           (x) => x.col.handle === h?.collider.handle,
         )
         const selected = part || (!h ? t : null)
-        const owner = actors.find((n) => n.body.parts.includes(selected))
+        const owner = !selected?.detached && actors.find((n) => n.body.parts.includes(selected))
         carry.grab(selected, owner)
         if (carry.actor) {
           npc = carry.actor
@@ -452,7 +452,7 @@ async function start() {
           actor.push(dir, Math.min(1.45, power), link.name)
         } else if (carry.held) {
           carry.launch(3 + power * 3)
-        } else if (t?.size) {
+        } else if (t?.size || t?.detached) {
           t.body.setLinvel(dir.multiplyScalar(3 + power * 3), true)
         } else if (t) {
           npc = actors.find((n) => n.body.parts.includes(t)) || npc

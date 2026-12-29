@@ -36,38 +36,43 @@ export class Body {
         body,
       )
       const p = this.parts.find((a) => a.name === parent)
+      const link = { name, bone, parent: p, body, q, col, limit, mass, off, rest: bone.position.clone() }
       if (p) {
         const anchor = origin.clone().sub(p.bone.getWorldPosition(new V()))
-        const jd = hinge
-          ? R.JointData.revolute(anchor, new V(), new V(1, 0, 0))
-          : R.JointData.spherical(anchor, new V())
-        const joint = world.createImpulseJoint(jd, p.body, body, true)
-        joint.setContactsEnabled(false)
-        if (hinge) joint.setLimits(...hinge)
-        // Rapier JS exposes multi-axis stops on the raw joint set.
-        // RawJointAxis.AngX, AngY and AngZ are 3, 4 and 5 in Rapier 0.19.
-        if (
-          name.startsWith('spine') ||
-          name.startsWith('thigh') ||
-          name.startsWith('hand') ||
-          name.startsWith('foot') ||
-          name.startsWith('upperarm')
-        ) {
-          const leg = name.startsWith('thigh')
-          const back = name.startsWith('spine')
-          const x = name.startsWith('upperarm')
-            ? [-2.65, 1.0]
-            : leg
-              ? [-1.85, 0.44]
-              : back
-                ? [-0.16, limit[0]]
-                : [-limit[0], limit[0]]
-          const z = leg ? (name.endsWith('_l') ? [-0.32, 0.56] : [-0.56, 0.32]) : [-limit[2], limit[2]]
-          for (const [i, pair] of [x, [-limit[1], limit[1]], z].entries())
-            world.impulseJoints.raw.jointSetLimits(joint.handle, 3 + i, ...pair)
+        link.connect = () => {
+          const jd = hinge
+            ? R.JointData.revolute(anchor, new V(), new V(1, 0, 0))
+            : R.JointData.spherical(anchor, new V())
+          const joint = world.createImpulseJoint(jd, p.body, body, true)
+          link.joint = joint
+          joint.setContactsEnabled(false)
+          if (hinge) joint.setLimits(...hinge)
+          // Rapier JS exposes multi-axis stops on the raw joint set.
+          // RawJointAxis.AngX, AngY and AngZ are 3, 4 and 5 in Rapier 0.19.
+          if (
+            name.startsWith('spine') ||
+            name.startsWith('thigh') ||
+            name.startsWith('hand') ||
+            name.startsWith('foot') ||
+            name.startsWith('upperarm')
+          ) {
+            const leg = name.startsWith('thigh')
+            const back = name.startsWith('spine')
+            const x = name.startsWith('upperarm')
+              ? [-2.65, 1.0]
+              : leg
+                ? [-1.85, 0.44]
+                : back
+                  ? [-0.16, limit[0]]
+                  : [-limit[0], limit[0]]
+            const z = leg ? (name.endsWith('_l') ? [-0.32, 0.56] : [-0.56, 0.32]) : [-limit[2], limit[2]]
+            for (const [i, pair] of [x, [-limit[1], limit[1]], z].entries())
+              world.impulseJoints.raw.jointSetLimits(joint.handle, 3 + i, ...pair)
+          }
         }
+        link.connect()
       }
-      this.parts.push({ name, bone, parent: p, body, q, col, limit, mass, off })
+      this.parts.push(link)
     }
     add('pelvis', null, 12, [0.149, 0.093, 0.094], [0, 0, 0])
     add('spine_01', 'pelvis', 5, [0.133, 0.033, 0.084], 'spine_02', [0.22, 0.19, 0.16])
@@ -84,13 +89,43 @@ export class Body {
       add('foot' + s, 'calf' + s, 1.2, [0.057, 0.042, 0.127], [0, -0.092, 0.106], [0.65, 0.42, 0.3])
     }
   }
+  separate(link, descendants, direction) {
+    this.world.removeImpulseJoint(link.joint, true)
+    link.separated = true
+    for (const part of this.parts) {
+      if (part.detached || !descendants.has(part.bone)) continue
+      part.detached = true
+      const { body } = part
+      if (!body.isDynamic()) {
+        body.setBodyType(this.R.RigidBodyType.Dynamic, true)
+        body.setLinvel(new V(), true)
+        body.setAngvel(new V(), true)
+      }
+      body.setLinvel(vec(body.linvel()).clampLength(0, 4).addScaledVector(direction, 0.65), true)
+    }
+  }
+  rejoin() {
+    for (const p of this.parts) {
+      p.detached = false
+      if (!p.separated) continue
+      p.bone.position.copy(p.rest)
+      p.connect()
+      p.separated = false
+    }
+  }
   center() {
     const c = new V()
-    for (const { body, mass } of this.parts) c.addScaledVector(body.worldCom(), mass / 80)
-    return c
+    let total = 0
+    for (const { body, mass, detached } of this.parts) {
+      if (detached) continue
+      c.addScaledVector(body.worldCom(), mass)
+      total += mass
+    }
+    return c.divideScalar(total)
   }
   follow(instant = false) {
-    for (const { body, bone, q } of this.parts) {
+    for (const { body, bone, q, detached } of this.parts) {
+      if (detached) continue
       const x = bone.getWorldPosition(new V()),
         r = bone.getWorldQuaternion(new Q()).multiply(q.clone().invert())
       if (instant) {
@@ -108,7 +143,8 @@ export class Body {
   // Rapier solves the joints and contacts after these bounded corrections.
   drive(strength, dt) {
     const gain = 0.32 + 0.32 * strength
-    for (const { body, bone, q, off } of this.parts) {
+    for (const { body, bone, q, off, detached } of this.parts) {
+      if (detached) continue
       const target = bone.getWorldQuaternion(new Q()).multiply(q.clone().invert())
       const com = bone.getWorldPosition(new V()).add(off.clone().applyQuaternion(target))
       const v = com
@@ -130,7 +166,8 @@ export class Body {
   // Interrupt a kinematic get-up at its actual pose. Discard the upward
   // animation velocity so the solver can settle the body under gravity.
   resumeDynamics() {
-    for (const { body } of this.parts) {
+    for (const { body, detached } of this.parts) {
+      if (detached) continue
       if (body.isDynamic()) continue
       body.setBodyType(this.R.RigidBodyType.Dynamic, true)
       body.setLinvel(new V(), true)
@@ -138,13 +175,17 @@ export class Body {
     }
   }
   release(dir, power, hit, point) {
-    const part = this.parts.find((p) => p.name === hit) || this.parts[3]
+    const part =
+      this.parts.find((p) => p.name === hit && !p.detached) ||
+      this.parts.find((p) => p.name === 'spine_03' && !p.detached) ||
+      this.parts[0]
     this.resumeDynamics()
     const axis = dir.clone()
     axis.y = clamp(axis.y, -0.55, 0.14)
     // Keep the incoming gait and let the feet lag behind the torso.
     const hip = this.parts[0].body.worldCom()
-    for (const { body } of this.parts) {
+    for (const { body, detached } of this.parts) {
+      if (detached) continue
       const h = clamp(body.worldCom().y - hip.y + 0.92, 0, 1.65)
       const v = vec(body.linvel()).clampLength(0, 1.85).multiplyScalar(0.69)
       v.addScaledVector(axis, power * (0.12 + 0.55 * h))
@@ -159,8 +200,8 @@ export class Body {
   }
   // Soft angular stops and damped muscle torque on multi-axis joints.
   resist(dt, strength, brace) {
-    for (const { name, parent, body, limit, mass } of this.parts) {
-      if (!parent || !limit) continue
+    for (const { name, parent, body, limit, mass, separated, detached } of this.parts) {
+      if (!parent || !limit || separated || detached) continue
       const frame = rot(parent.body.rotation())
       const rel = frame.clone().invert().multiply(rot(body.rotation()))
       const a = new Euler().setFromQuaternion(rel, 'XYZ')
@@ -181,8 +222,8 @@ export class Body {
     }
   }
   constrainNeck() {
-    for (const { body, parent, limit } of this.parts.slice(4, 6)) {
-      if (!body.isDynamic()) continue
+    for (const { body, parent, limit, separated } of this.parts.slice(4, 6)) {
+      if (separated || !body.isDynamic()) continue
       const frame = rot(parent.body.rotation())
       const relative = frame.clone().invert().multiply(rot(body.rotation()))
       const angle = new Euler().setFromQuaternion(relative, 'YXZ')
@@ -201,9 +242,11 @@ export class Body {
       }
     }
   }
-  read() {
-    for (const { bone, body, q, name } of this.parts) {
-      if (name === 'pelvis') bone.position.copy(bone.parent.worldToLocal(vec(body.translation())))
+  read(onlyDetached = false) {
+    for (const { bone, body, q, name, detached, separated } of this.parts) {
+      if (onlyDetached && !detached) continue
+      if (separated || name === 'pelvis')
+        bone.position.copy(bone.parent.worldToLocal(vec(body.translation())))
       bone.quaternion
         .copy(bone.parent.getWorldQuaternion(new Q()).invert())
         .multiply(rot(body.rotation()))

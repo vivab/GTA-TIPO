@@ -33,7 +33,7 @@ function nearest(n, actors, arms, player) {
     if (other === n || other.health.dead || other.trauma.sleep || !!other.hostile === !!n.hostile)
       continue
     if (!n.hostile && !n.friendly && !other.swingTime && n.threat <= 0 && n.counterTime <= 0) continue
-    for (const link of other.body.parts) consider(other, vec(link.body.worldCom()))
+    for (const link of other.body.parts) if (!link.detached) consider(other, vec(link.body.worldCom()))
   }
   if (n.hostile && player?.available) {
     const p = player.position

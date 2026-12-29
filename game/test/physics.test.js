@@ -87,7 +87,7 @@ test('opposite impacts give opposite falls, followed by recovery', async () => {
     const hip = npc.b.pelvis.getWorldPosition(new V())
     console.log('impact', dir.toArray(), hip.toArray())
     assert.ok(hip.y < 0.46 && hip.y > 0 && hip.dot(dir) > 0.3)
-    step(290)
+    step(310) // Includes recovery from the secondary floor impact.
     assert.equal(npc.phase, 'idle')
     near(npc.b.head.getWorldPosition(new V()).y, 1.62, 0.06)
   }
@@ -221,16 +221,16 @@ test('the jaw and the tooth chip are restored with the actor', async () => {
   world.free()
 })
 
-test('strikes on the ground delay recovery and a hit interrupts an active get-up', async () => {
+test('strikes on the ground delay recovery and a strong hit interrupts an active get-up', async () => {
   const { npc, step, world } = await create()
   step(10)
   npc.push(new V(0, 0, -1), 2.1)
   step(102)
-  const strike = () => {
+  const strike = (power = 0) => {
     const center = npc.b.spine_03.getWorldPosition(new V())
     const hit = pick(npc.root, center.add(new V(0, 1.35, 0)), new V(0, -1, 0))
     assert.ok(hit)
-    assert.ok(npc.strike(hit, new V(0, -1, 0), 0))
+    assert.ok(npc.strike(hit, new V(0, -1, 0), power))
   }
   for (let i = 0; i < 4; i++) {
     strike()
@@ -242,7 +242,7 @@ test('strikes on the ground delay recovery and a hit interrupts an active get-up
   step(120)
   assert.equal(npc.phase, 'rise')
   const hip = npc.b.pelvis.getWorldPosition(new V())
-  strike()
+  strike(1)
   assert.equal(npc.phase, 'fall')
   assert.ok(npc.body.parts.every(({ body }) => body.isDynamic()))
   step(1)
@@ -992,7 +992,7 @@ test('spray fans outward and leaves persistent marks', async () => {
   assert.ok(spray.flying.length > 48)
   const spread = spray.flying.map((f) => f.v.x)
   assert.ok(Math.max(...spread) - Math.min(...spread) > 1.5)
-  assert.equal(spray.particles.geometry.type, 'ConeGeometry')
+  assert.equal(spray.particles.geometry.type, 'SphereGeometry')
   const count = spray.flying.length
   for (let i = 0; i < 240; i++) spray.tick(1 / 60)
   assert.equal(spray.spots.count, count)
@@ -1136,6 +1136,8 @@ test('seated NPC counters in reach, stops when unconscious and respects server s
   const { PlayerTarget } = await import('../src/encounter.js')
   step(20)
   npc.hostile = true
+  // Use an actual existing injury; a landing reassesses the health model.
+  npc.trauma.regions.set('shin_r', { zone: 'shin', load: 25, stage: 4 })
   npc.health.sit = true
   npc.push(new V(0, 0, -1), 2.1)
   step(300)
@@ -1211,5 +1213,238 @@ test('a blocked aggressor steps around a crate and resumes the pursuit', async (
   }
   console.log('crate detour', npc.root.position.toArray(), player.hits)
   assert.ok(detour && player.hits)
+  world.free()
+})
+
+test('after a real knockout, a tap pauses a seated recovery and a heavy impact knocks the NPC back down', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  for (let i = 0; i < 2; i++) {
+    npc.strike(headRay(npc, 0, 1.633), new V(0, 0, -1), 1)
+    step(26)
+  }
+  assert.ok(npc.trauma.sleep > 0)
+  for (let i = 0; i < 800 && npc.phase !== 'sit'; i++) step(1)
+  assert.equal(npc.phase, 'sit')
+  assert.equal(npc.trauma.sleep, 0)
+  const tap = () => npc.strike(headRay(npc, 0, 1.633), new V(0, 0, -1), 0)
+  assert.ok(tap())
+  assert.equal(npc.phase, 'sit')
+  assert.equal(npc.trauma.down, null)
+  assert.ok(npc.flinchDelay > 0)
+  step(18)
+  assert.ok(npc.strike(headRay(npc, 0, 1.633), new V(0, 0, -1), 1))
+  assert.equal(npc.phase, 'fall')
+  assert.ok(npc.body.parts.every((p) => p.body.isDynamic()))
+  world.free()
+})
+
+test('floor impact records a local bruise, resting contact causes no further damage', async () => {
+  const { npc, step, world } = await create()
+  const events = []
+  npc.onImpact = (hit) => events.push(hit)
+  step(60)
+  assert.equal(npc.health.total, 0)
+  npc.push(new V(0, 0, -1), 2.4)
+  step(105)
+  assert.equal(events.length, 1)
+  const hit = events[0]
+  assert.equal(hit.source, 'fall')
+  assert.ok(hit.mark && hit.world.y < 0.15 && hit.severity > 0)
+  assert.equal(hit.mark.stage, 1)
+  assert.ok(npc.health.total > 0)
+  const total = npc.health.total
+  step(350)
+  assert.equal(npc.health.total, total)
+  assert.equal(npc.phase, 'idle')
+  world.free()
+})
+
+function bladeHit(npc, zone, bone) {
+  const skeleton = npc.root.getObjectByName('Skin').skeleton
+  const node = npc.b[bone]
+  const point = new V().setFromMatrixPosition(
+    skeleton.boneInverses[skeleton.bones.indexOf(node)].clone().invert(),
+  )
+  return {
+    zone,
+    bone,
+    key: bone,
+    digit: bone.includes('_01_') ? bone : undefined,
+    weapon: 'knife',
+    world: node.getWorldPosition(new V()),
+    point,
+    normal: new V(0, 0, 1),
+    surface: ['hand', 'forearm', 'neck'].includes(zone) ? 'Skin' : zone === 'foot' ? 'Shoes' : 'Sport',
+  }
+}
+function strikeBlade(npc, hit, count) {
+  for (let i = 1; i <= count; i++) {
+    npc.trauma.wait = 0
+    const result = npc.strike(hit, new V(1, 0, 0), 0.5)
+    assert.ok(result)
+    assert.equal(result.separated, i === count ? hit.bone : undefined)
+  }
+}
+function checkTopology(npc) {
+  for (const [mesh, base] of npc.sections.originals) {
+    const g = mesh.geometry
+    const { skinIndex: ids, skinWeight: ws, position } = g.attributes
+    assert.notEqual(g, base)
+    assert.equal(g.morphAttributes.position?.length, base.morphAttributes.position?.length)
+    const groups = mesh.skeleton.bones.map((b) => {
+      for (; b; b = b.parent) if (npc.trauma.lost.has(b.name)) return b.name
+      return 'body'
+    })
+    const connected = []
+    for (let i = 0; i < position.count; i++) {
+      let sum = 0
+      for (let k = i * 4; k < i * 4 + 4; k++) {
+        if (!ws.array[k]) continue
+        const group = groups[ids.array[k]]
+        connected[i] ??= group
+        assert.equal(connected[i], group, 'a vertex spans disconnected bones')
+        sum += ws.array[k]
+      }
+      near(sum, 1, 0.00001)
+    }
+    const idx = g.index.array
+    for (let i = 0; i < idx.length; i += 3) {
+      assert.equal(connected[idx[i]], connected[idx[i + 1]], 'a face spans disconnected bones')
+      assert.equal(connected[idx[i]], connected[idx[i + 2]], 'a face spans disconnected bones')
+    }
+  }
+}
+test('finger picking, independent blade thresholds, disconnected mesh and full reset', async () => {
+  const { npc, step, world } = await create()
+  const { Drops } = await import('../src/drops.js')
+  npc.blood = new Drops(new Scene(), npc)
+  const skin = npc.root.getObjectByName('Skin'),
+    original = skin.geometry
+  step(10)
+  const tip = npc.b.index_03_l.getWorldPosition(new V())
+  const finger = pick(npc.root, tip.clone().add(new V(0.024, 0, 0)), new V(-1, 0, 0), 0.05)
+  assert.equal(finger?.digit, 'index_01_l')
+  const blade = bladeHit(npc, 'hand', 'index_01_l')
+  npc.strike({ ...blade, weapon: undefined }, new V(1, 0, 0), 0)
+  assert.equal(npc.sections.hits.size, 0)
+  strikeBlade(npc, blade, 2)
+  assert.equal(world.bodies.len(), 19)
+  assert.equal(npc.health.arms._l, false)
+  assert.ok(npc.blood.flying.length > 15)
+  const health = npc.health.total
+  npc.trauma.wait = 0
+  assert.equal(npc.strike(blade, new V(1, 0, 0), 1), null)
+  assert.equal(npc.health.total, health)
+  for (const [zone, name, count] of [
+    ['hand', 'hand_l', 4],
+    ['forearm', 'lowerarm_r', 6],
+    ['arm', 'upperarm_l', 8],
+    ['foot', 'foot_r', 5],
+    ['shin', 'calf_l', 9],
+    ['thigh', 'thigh_r', 11],
+    ['neck', 'neck_01', 10],
+    ['lumbar', 'spine_02', 15],
+  ]) {
+    strikeBlade(npc, bladeHit(npc, zone, name), count)
+    step(5)
+    npc.blood.tick(1 / 60)
+    assert.ok(npc.body.parts.find((p) => p.name === name).separated)
+    assert.ok(npc.sections.caps.length === 2 * npc.trauma.lost.size)
+  }
+  assert.equal(npc.health.dead, true)
+  assert.equal(npc.health.arms._r, true)
+  assert.equal(npc.health.prone, true)
+  assert.equal(world.impulseJoints.len(), 9)
+  checkTopology(npc)
+  step(120)
+  for (const { body, bone, separated } of npc.body.parts)
+    if (separated) {
+      assert.ok(bone.getWorldPosition(new V()).distanceTo(body.translation()) < 0.001)
+      assert.ok(body.isDynamic())
+    }
+  assert.ok(npc.sections.digits[0].body.translation().y < 0.08)
+  assert.equal(npc.blood.outlets.length, 18)
+  npc.reset()
+  step(15)
+  assert.equal(skin.geometry, original)
+  assert.equal(npc.blood.outlets.length, 0)
+  assert.equal(npc.sections.caps.length, 0)
+  assert.equal(world.bodies.len(), 18)
+  assert.equal(world.impulseJoints.len(), 17)
+  assert.equal(npc.health.total, 0)
+  assert.equal(npc.phase, 'idle')
+  assert.ok(npc.b.head.getWorldPosition(new V()).y > 1.55)
+  world.free()
+})
+test('a severed arm stays on the ground through recovery, a lost leg prevents standing', async () => {
+  const { npc, step, world } = await create()
+  step(10)
+  strikeBlade(npc, bladeHit(npc, 'forearm', 'lowerarm_l'), 6)
+  step(700)
+  assert.equal(npc.phase, 'idle')
+  assert.ok(npc.health.arms._l)
+  assert.ok(npc.b.hand_l.getWorldPosition(new V()).y < 0.17)
+  strikeBlade(npc, bladeHit(npc, 'shin', 'calf_r'), 9)
+  step(760)
+  assert.equal(npc.phase, 'sit')
+  assert.ok(npc.health.legs._r)
+  assert.ok(npc.b.foot_r.getWorldPosition(new V()).y < 0.15)
+  world.free()
+})
+test('spray hits room walls and both moving cut surfaces continue emitting', async () => {
+  const { npc, world } = await create()
+  const { Drops } = await import('../src/drops.js')
+  const blood = (npc.blood = new Drops(new Scene(), npc))
+  blood.spray(new V(12.99, 1, 0), new V(1, 0, 0), 5, 4, 0.02)
+  blood.tick(1 / 60)
+  assert.equal(blood.spots.count, 5)
+  near(blood.spots.instanceMatrix.array[12], 12.995, 0.001)
+  blood.reset()
+  strikeBlade(npc, bladeHit(npc, 'neck', 'neck_01'), 10)
+  assert.equal(npc.health.dead, true)
+  assert.equal(blood.outlets.length, 2)
+  for (let i = 0; i < 150; i++) blood.tick(1 / 60)
+  assert.ok(blood.spots.count > 100)
+  assert.ok(blood.flying.length > 0)
+  blood.deadTime = 120
+  blood.tick(1 / 60)
+  assert.equal(blood.spots.count, 0)
+  assert.equal(blood.flying.length, 0)
+  world.free()
+})
+
+test('light hits during both phases of recovery do not restart the sitting animation', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  npc.push(new V(0, 0, -1), 2.4)
+  for (let i = 0; i < 320 && npc.phase !== 'sit'; i++) step(1)
+  for (const phase of ['sit', 'rise']) {
+    assert.equal(npc.phase, phase)
+    const hit = bladeHit(npc, 'forearm', 'lowerarm_r')
+    delete hit.weapon
+    assert.ok(npc.strike(hit, new V(1, 0, 0), 0))
+    assert.equal(npc.phase, phase)
+    for (let i = 0; i < 165 && npc.phase === phase; i++) step(1)
+  }
+  assert.equal(npc.phase, 'idle')
+  assert.ok(npc.b.head.getWorldPosition(new V()).y > 1.55)
+  world.free()
+})
+test('a later cut on a detached arm cannot knock down or injure the owner', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  strikeBlade(npc, bladeHit(npc, 'arm', 'upperarm_l'), 8)
+  step(700)
+  assert.equal(npc.phase, 'idle')
+  const total = npc.health.total
+  strikeBlade(npc, bladeHit(npc, 'hand', 'hand_l'), 4)
+  step(45)
+  checkTopology(npc)
+  assert.equal(npc.health.total, total)
+  assert.equal(npc.phase, 'idle')
+  assert.equal(world.impulseJoints.len(), 15)
+  npc.reset()
+  assert.equal(world.impulseJoints.len(), 17)
   world.free()
 })

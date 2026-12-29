@@ -55,6 +55,15 @@ float skinWet=0.;
 #ifndef FABRIC
 float wrinkle=sin(restPoint.y*2340.+cos(restPoint.x*123.)*1.6+medium.x);
 float mask=smoothstep(1.69,1.71,restPoint.y)*(1.-smoothstep(1.723,1.75,restPoint.y))*smoothstep(.085,.14,restPoint.z);
+// Pores, fine folds below the eyes and warm capillary variation.
+vec2 orbit=vec2(abs(restPoint.x)-.03,restPoint.y-1.672);
+float face=smoothstep(.094,.14,restPoint.z)*smoothstep(1.553,1.608,restPoint.y);
+float hollow=length(orbit*vec2(1.,1.62));
+float lowerLid=face*(1.-smoothstep(.0,.004,abs(hollow-.022)))*(1.-smoothstep(-.012,0.,orbit.y));
+float pores=smoothstep(.75,.95,fine.b)*smoothstep(.18,.62,medium.x);
+float cheek=face*(1.-smoothstep(.008,.045,length(orbit+vec2(-.014,.028))));
+diffuseColor.rgb*=1.-.093*lowerLid-.085*pores;
+diffuseColor.rgb*=vec3(1.+cheek*.064,1.-cheek*(.039+.05*medium.r),1.-cheek*.059);
 diffuseColor.rgb*=1.+.104*(fine.r-.5)+.07*(medium.y-.5)-.055*mask*pow(max(0.,wrinkle),6.);
 #endif
 for(int i=0;i<markCount;i++){
@@ -108,6 +117,9 @@ for(int i=0;i<markCount;i++){
   #else
   float rim=dist+.21*(medium.b-.5)+.086*sin(atan(local.y,local.x)*5.+variant*3.);
   float bruise=(1.-smoothstep(.09,1.27,rim))*edge*(sharp?.23:1.);
+  float stipple=smoothstep(.54,.91,.67*fine.g+.33*medium.b);
+  float vessels=stipple*edge*(1.-smoothstep(.38,1.21,rim));
+  diffuseColor.rgb*=vec3(1.-.19*vessels,1.-.48*vessels,1.-.35*vessels);
   float redness=(1.-smoothstep(.25,1.66,rim))*edge;
   diffuseColor.rgb*=vec3(1.,1.-.23*redness,1.-.21*redness);
   vec3 tint=mix(vec3(.35,.07,.095),vec3(.112+.06*variant,.032,.069-.028*variant),smoothstep(.0,1.8,age)*.86);
@@ -160,11 +172,15 @@ for(int i=0;i<markCount;i++){
   float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
   float run=clamp(drip+second*(.38+.35*variant),0.,1.);
   float blood=clamp(max(cut,run)+.8*specks+.53*scratch+.38*halo,0.,1.)*edge*bloodOpacity;
-  vec3 red=mix(vec3(.235,.003,.006),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
+  float drying=smoothstep(3.,36.,age)*(1.-.8*run);
+  float clot=clamp(.24*medium.g+.22*blotch+.53*cut+.4*drying,0.,1.);
+  vec3 red=mix(vec3(.243,.005,.009),vec3(.059,.002,.003),clot);
+  float meniscus=(1.-smoothstep(.0,.028,abs(stream-width*.69)))*drip;
+  red+=vec3(.068,.009,.006)*meniscus;
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
   diffuseColor.rgb*=1.-.53*cut*edge;
   float sheen=.64+.24*sin(time*3.1-flow.y*5.+variant)*run;
-  skinWet=max(skinWet,blood*sheen);
+  skinWet=max(skinWet,blood*min(1.,sheen+.36*meniscus)*(1.-drying*.7));
   #endif
 }`
 
@@ -243,6 +259,17 @@ export class Skin {
             float dist=length(position-marks[i].xyz)/radius;
             float strength=smoothstep(.03,1.3,woundData[i].x);
             float swell=(1.-smoothstep(.0,1.13,dist))*.00093*woundFrame[i].w;
+            // A narrow indentation with raised edges for blade tracks.
+            if(woundData[i].y>1.5 && dist<1.6){
+              vec3 n=woundFrame[i].xyz;
+              vec3 h=normalize(cross(abs(n.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),n));
+              vec3 v=cross(n,h);
+              float angle=(woundData[i].y-3.)*1.7;
+              float offset=abs(dot(position-marks[i].xyz,v*cos(angle)-h*sin(angle)))/radius;
+              swell=(.0016*exp(-65.*pow(abs(offset-.2),2.))-.0025*exp(-98.*offset*offset))*(1.-smoothstep(.3,1.42,dist));
+            }else if(position.y>1.60&&position.z>.12){
+              swell*=1.+.37*smoothstep(.4,4.,woundData[i].x);
+            }
             transformed+=normal*strength*swell;
           }`,
           )
@@ -299,14 +326,20 @@ export class Skin {
       },
     )
     const mouth = Math.max(trauma.level('teeth'), trauma.level('lips'), trauma.level('jaw'))
+    const squint = (side) =>
+      Math.max(
+        blink,
+        0.205 * trauma.level('eye' + side),
+        0.099 * trauma.level('brow' + side) + 0.049 * trauma.level('cheek' + side),
+      )
     this.chip.value = trauma.chip
     this.missing.value = trauma.missing
     for (const mesh of this.shapes) {
       const f = mesh.morphTargetInfluences
       if (f.length >= 3) {
-        f[0] = Math.max(blink, 0.205 * trauma.level('eye_l'))
+        f[0] = squint('_l')
         f[1] = tension
-        f[2] = Math.max(blink, 0.205 * trauma.level('eye_r'))
+        f[2] = squint('_r')
       }
       if (mesh.material.name !== 'Lashes')
         f[f.length - 1] = Math.min(

@@ -254,6 +254,36 @@ const assert = require('node:assert')
     )
     await step(310)
     assert(await p.evaluate(() => lab.blood.spots.count > 0))
+    // Use real screen taps and the moving leg's position. Each strike
+    // must pass both ray checks, animation delay and weapon cooldown.
+    await tap('reset')
+    await step(20)
+    const joints = await p.evaluate(() => {
+      lab.npc.push(lab.camera.position.clone().set(0, 0, -1), 2.4)
+      lab.npc.trauma.sleep = 30
+      return lab.world.impulseJoints.len()
+    })
+    await step(150)
+    for (let i = 1; i <= 9; i++) {
+      await p.evaluate(() => {
+        const pos = lab.npc.body.parts.find((a) => a.name === 'calf_r').body.worldCom()
+        lab.camera.position.set(pos.x - 0.18, 1.47, pos.z)
+        lab.camera.lookAt(pos.x, pos.y, pos.z)
+      })
+      await tap('strike')
+      await step(42)
+      const [count, separated] = await p.evaluate(() => [
+        lab.npc.sections.hits.get('calf_r'),
+        lab.npc.trauma.lost.has('calf_r'),
+      ])
+      assert.equal(count, i)
+      assert.equal(separated, i === 9)
+    }
+    await p.evaluate(() => lab.renderer.render(lab.scene, lab.camera))
+    assert.equal(await p.evaluate(() => lab.world.impulseJoints.len()), joints - 1)
+    await tap('reset')
+    assert.equal(await p.evaluate(() => lab.world.impulseJoints.len()), joints)
+    assert(await p.evaluate(() => !lab.npc.trauma.lost.size && !lab.npc.sections.caps.length))
     await tap('menu')
     await tap('weapons')
     await tap('unarmed')

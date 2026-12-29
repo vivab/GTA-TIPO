@@ -65,7 +65,12 @@ export function assess(t) {
     fractures.add('skull')
     organs['Мозг'] = Math.max(95, organs['Мозг'])
   }
-  const dead = total >= capacity,
+  for (const name of t.lost || []) {
+    const side = name.slice(-2)
+    if (/^(upperarm|lowerarm|hand)_/.test(name)) arms[side] = true
+    if (/^(thigh|calf|foot)_/.test(name)) legs[side] = true
+  }
+  const dead = total >= capacity || !!t.lost?.has('neck_01') || !!t.lost?.has('spine_02'),
     prone = (legs._l && legs._r) || total >= 96 || Math.min(left, right) > 32,
     sit = legs._l || legs._r || total >= 60 || left + right >= 40
   return {

@@ -133,6 +133,64 @@ function poseVertices(mesh, verts) {
   }
 }
 
+const digits = {
+  thumb: 'Большой',
+  index: 'Указательный',
+  middle: 'Средний',
+  ring: 'Безымянный',
+  pinky: 'Мизинец',
+}
+const limbs = {
+  upperarm: 'arm',
+  lowerarm: 'forearm',
+  hand: 'hand',
+  thigh: 'thigh',
+  calf: 'shin',
+  foot: 'foot',
+  ball: 'foot',
+}
+// Bind-space landmarks alone cannot distinguish adjacent fingers. Interpolate
+// joint influence at the ray contact, including triangles on a flexed hand.
+function classify(mesh, point, indices, bary) {
+  const hit = identify(point, mesh.material.name)
+  const weights = new Map()
+  const { skinIndex, skinWeight } = mesh.geometry.attributes
+  for (const [j, i] of indices.entries()) {
+    for (let k = 0; k < 4; k++) {
+      const index = skinIndex.array[i * 4 + k],
+        w = skinWeight.array[i * 4 + k] * bary.getComponent(j)
+      if (w > 0) weights.set(index, (weights.get(index) || 0) + w)
+    }
+  }
+  let max = 0
+  for (const [i, w] of weights)
+    if (w > max) {
+      hit.link = mesh.skeleton.bones[i].name
+      max = w
+    }
+  const name = hit.link || hit.bone,
+    side = name.slice(-2),
+    type = name.split('_')[0]
+  if (digits[type]) {
+    const digit = type + '_01' + side
+    const label =
+      digits[type] +
+      (type === 'pinky' ? '' : ' палец') +
+      (side === '_l' ? ' левой руки' : ' правой руки')
+    return { zone: 'hand', key: digit, bone: name, link: name, digit, label }
+  }
+  if (limbs[type]) {
+    const zone = limbs[type]
+    return {
+      zone,
+      key: zone + side,
+      bone: type === 'ball' ? 'foot' + side : name,
+      link: name,
+      label: labels[zone][side === '_l' ? 0 : 1],
+    }
+  }
+  return hit
+}
 // Transform each vertex at most once per strike. The barycentric coordinates
 // transfer the surface contact to bind space, so marks stay on moving skin.
 export function pick(model, origin, direction, limit = 1.8) {
@@ -173,7 +231,14 @@ export function pick(model, origin, direction, limit = 1.8) {
         .addScaledVector(b, bary.y)
         .addScaledVector(c, bary.z)
       const surface = mesh.material.name
-      closest = { ...identify(point, surface), point, normal, world: hit.clone(), distance: d, surface }
+      closest = {
+        ...classify(mesh, point, [ia, ib, ic], bary),
+        point,
+        normal,
+        world: hit.clone(),
+        distance: d,
+        surface,
+      }
     }
   })
   return closest
@@ -186,6 +251,7 @@ export class Trauma {
     this.clear()
   }
   clear() {
+    this.lost = new Set()
     this.regions = new Map()
     this.marks = []
     this.bloodOpacity = 1
@@ -246,10 +312,15 @@ export class Trauma {
     const { key, zone, point, surface } = hit
     const charge = clamp(power, 0, 1)
     const head = isHead(zone)
+    const landing = hit.source === 'fall'
     const extra = hit.source ? Math.min(2.4, (hit.severity || 0) * 0.112) : 0
     const previous = this.regions.get(key)
     const sharp = hit.weapon === 'knife'
-    const amount = sharp ? 3.2 + charge : 1 + 0.6 * charge + extra
+    const amount = landing
+      ? 1 + 0.85 * charge + 2.6 * Math.max(0, charge - 0.62)
+      : sharp
+        ? 3.2 + charge
+        : 1 + 0.6 * charge + extra
     const load = (previous?.load || 0) + amount
     const blunt = (previous?.blunt ?? previous?.load ?? 0) + (sharp ? 0 : amount)
     const stage = Math.min(4, Math.floor(load))
@@ -294,7 +365,11 @@ export class Trauma {
     if (!hit.source) this.wait = sharp ? 0.4 : 0.255
     this.flinch = 1
     this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
-    const force = hit.source ? 1 + Math.min(1.7, (hit.severity || 0) * 0.049) : 1
+    const force = landing
+      ? 0.25 + 0.6 * charge
+      : hit.source
+        ? 1 + Math.min(1.7, (hit.severity || 0) * 0.049)
+        : 1
     this.shock = Math.min(
       1.52,
       this.shock + (0.18 + charge * 0.37) * (head ? 1 : zone === 'neck' ? 0.78 : 0.47) * force,
@@ -340,11 +415,21 @@ export class Trauma {
       if (cloth) {
         this.last.event = sharp
           ? 'Разрез ткани'
-          : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
+          : landing && visible === 1
+            ? 'Ушиб'
+            : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
         this.regions.get(key).event = this.last.event
       }
       const width =
-        (zone === 'teeth' || zone === 'lips' ? 0.013 : zone === 'nose' ? 0.017 : head ? 0.021 : 0.033) *
+        (hit.digit
+          ? 0.006
+          : zone === 'teeth' || zone === 'lips'
+            ? 0.013
+            : zone === 'nose'
+              ? 0.017
+              : head
+                ? 0.021
+                : 0.033) *
         (1 + 0.12 * visible)
       if (old) {
         if (visible >= 3 && old.stage < 3 && cloth) old.delay = sharp ? 1.1 : 2.1

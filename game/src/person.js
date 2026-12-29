@@ -7,6 +7,7 @@ import * as T from 'three'
 import { Trauma, isHead } from './impact.js'
 import { Skin } from './skin.js'
 import { PropContacts, FallGrip } from './contacts.js'
+import { Sections } from './sections.js'
 import { Body } from './body.js'
 import { contact, ground, bounds } from './room.js'
 const V = T.Vector3,
@@ -63,11 +64,13 @@ export class Person {
     this.reset()
     this.pose(0, new V(0, 1.6, 3))
     this.body = new Body(R, world, this.b)
+    this.sections = new Sections(this)
     this.grip = new FallGrip(this)
     this.contacts = new PropContacts(this)
     this.body.follow(true)
   }
   reset() {
+    this.sections?.reset()
     this.trauma.clear()
     this.blood?.reset()
     this.health = assess(this.trauma)
@@ -80,6 +83,8 @@ export class Person {
     this.threat = 0
     this.grabbed = false
     this.seatPause = 0
+    this.braceLoad = 0
+    this.flinchDelay = 0
     this.combo = 0
     this.target = this.route = null
     this.neighbours = []
@@ -156,6 +161,7 @@ export class Person {
     }
   }
   interruptRise() {
+    this.braceLoad = this.flinchDelay = 0
     this.riseDelay = 2.3
     this.settleTime = 0
     if (this.phase === 'rise' || this.phase === 'sit') {
@@ -172,7 +178,18 @@ export class Person {
     const t = this.trauma,
       s = this.state
     if (!hit || (!hit.source && t.wait > 0)) return null
-    if (this.health.dead) {
+    const loose = this.sections.loose.has(hit.link || hit.bone)
+    if (loose || this.health.dead) {
+      const root = hit.digit || hit.bone
+      if (hit.weapon === 'knife' && (!loose || (this.sections.loose.has(root) && !t.lost.has(root)))) {
+        t.wait = 0.4
+        const result = { ...hit, sharp: true, stage: 4, charge: power, event: 'Порез' }
+        this.sections.blade(result, direction)
+        if (!loose) this.health = assess(t)
+        this.blood?.splash(result, direction)
+        this.onImpact?.(result)
+        return result
+      }
       if (!hit.source) {
         t.wait = 0.255
         const part = this.body.parts.find((p) => p.name === hit.bone)
@@ -187,11 +204,19 @@ export class Person {
       }
       return null
     }
-    this.threat = 3.4
-    if (this.defending && this.phase === 'fall' && !t.sleep && isHead(hit.zone)) power *= 0.48
+    if (hit.source !== 'fall') this.threat = 3.4
+    if (
+      this.defending &&
+      ['sit', 'fall'].includes(this.phase) &&
+      !t.sleep &&
+      isHead(hit.zone) &&
+      hit.weapon !== 'knife'
+    )
+      power *= 0.48
     const down = this.phase === 'fall' || this.phase === 'rise' || this.phase === 'sit'
     const result = t.record(hit, power, s)
-    this.care = respond(this, result)
+    if (hit.source !== 'fall' || !this.care) this.care = respond(this, result)
+    this.sections.blade(result, direction)
     const before = this.health
     this.health = assess(t)
     for (const bone of this.health.fractures) {
@@ -209,18 +234,47 @@ export class Person {
       t.down = 'ko'
       s.consciousness = 0
     }
-    if (t.down === 'ko' || this.health.total > 3.5) this.seatPause = 0.84
+    if (!down && (t.down === 'ko' || this.health.total > 3.5)) this.seatPause = 0.84
     const dir = direction.clone().normalize()
-    const piece = this.body.parts.find((p) => p.name === hit.bone)
+    const piece = this.body.parts.find(
+      (p) => p.name === (hit.digit ? 'hand' + hit.digit.slice(-2) : hit.bone) && !p.detached,
+    )
     if (down) {
-      this.interruptRise()
-      s.balance = 0
-      if (!t.down) t.down = 'kd'
-      // The collision solver has already transferred momentum from props.
-      // Grounded hits should never relaunch the full body.
-      if (!hit.source && piece) {
-        const point = new V().copy(piece.body.worldCom()).lerp(hit.world, 0.4)
-        piece.body.applyImpulseAtPoint(dir.multiplyScalar(0.84 + power * 2.35), point, true)
+      // A seated pelvis and feet can absorb small impulses. Brief pauses
+      // let a stagger play out without restarting the whole get-up.
+      const supported = this.phase === 'sit' || this.phase === 'rise'
+      const leverage =
+        isHead(hit.zone) || hit.zone === 'neck' ? 1.16 : /arm|hand|foot/.test(hit.zone) ? 0.58 : 0.91
+      const impulse =
+        (0.16 + 0.78 * power + (result.sharp ? 0.27 : 0) + Math.min(0.6, (hit.severity || 0) * 0.05)) *
+        leverage
+      const support = 0.56 + 0.2 * s.strength + 0.13 * s.balance - 0.08 * s.fatigue
+      if (supported) this.braceLoad += impulse
+      if (
+        supported &&
+        !result.separated &&
+        !t.sleep &&
+        !this.health.dead &&
+        !this.health.prone &&
+        this.braceLoad < support
+      ) {
+        t.down = null
+        this.flinchDelay = Math.min(0.46, 0.13 + impulse * 0.5)
+        this.lean.addScaledVector(dir, 0.12 + 0.17 * power)
+        s.balance = Math.max(0.31, s.balance)
+      } else {
+        if (hit.source !== 'fall') {
+          if (t.down === 'ko' || this.health.total > 3.5) this.seatPause = 0.84
+          this.interruptRise()
+        }
+        s.balance = 0
+        if (!t.down) t.down = 'kd'
+        // The collision solver has already transferred momentum from props.
+        // Grounded hits should never relaunch the full body.
+        if (!hit.source && piece) {
+          const point = new V().copy(piece.body.worldCom()).lerp(hit.world, 0.4)
+          piece.body.applyImpulseAtPoint(dir.multiplyScalar(0.84 + power * 2.35), point, true)
+        }
       }
     } else if (t.down) {
       this.phase = 'fall'
@@ -255,11 +309,13 @@ export class Person {
     this.recovering = Math.max(0, this.recovering - dt)
     this.t += dt
     if (this.care && !injury.sleep && this.state.consciousness > 0.32) this.care.age += dt
-    if (this.phase === 'sit' && !this.health.sit && this.age >= this.seatPause) {
+    if (this.phase === 'sit' && !this.health.sit && this.age >= this.seatPause && !this.flinchDelay) {
       this.seatPause = 0
       this.beginRecovery()
     }
-    this.age += dt
+    this.braceLoad = Math.max(0, this.braceLoad - dt * 0.24)
+    this.flinchDelay = Math.max(0, this.flinchDelay - dt)
+    if (!this.flinchDelay) this.age += dt
     this.contacts.before(dt)
     this.riseDelay = Math.max(0, this.riseDelay - dt)
     this.soundTime -= dt
@@ -567,6 +623,7 @@ export class Person {
     return hand
   }
   pose(dt, focus) {
+    if (this.trauma.lost.size) this.sections.prepare()
     const t = this.t,
       r = this.root,
       b = this.b,
@@ -785,7 +842,8 @@ export class Person {
       this.pendingResume = false
     }
     this.body.constrainNeck()
-    if (this.phase !== 'rise' && this.phase !== 'sit') this.body.read()
+    this.body.read(this.phase === 'rise' || this.phase === 'sit')
+    this.sections.sync()
     this.root.updateMatrixWorld(true)
     this.contacts.after()
     const hip = pos(this.b.pelvis)
