@@ -11,17 +11,18 @@ export class PlayerMotion {
     this.objects = [...props, ...supports]
     this.standing = new R.Cylinder(0.82, 0.247)
     this.ducking = new R.Cylinder(0.545, 0.247)
+    this.crawling = new R.Cylinder(0.16, 0.247)
     this.bob = 0
     this.clock = 0
   }
-  step(camera, velocity, actors, held, duck, dt) {
+  step(camera, velocity, actors, held, duck, dt, low = false) {
     const move = velocity.clone().setY(0).multiplyScalar(dt)
     if (move.lengthSq() < 1e-12) {
       this.bob = 0
       return camera.clone()
     }
     const base = ground(camera.x, camera.z)
-    const shape = duck ? this.ducking : this.standing
+    const shape = low ? this.crawling : duck ? this.ducking : this.standing
     const center = new Vector3(camera.x, base + shape.halfHeight + 0.004, camera.z)
     const planes = []
     const reach = move.length() + clearance

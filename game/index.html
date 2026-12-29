@@ -28,25 +28,74 @@
         <div id="stick"><div id="knob"></div></div>
       </div>
       <div id="actions"></div>
+      <div id="hitFlash"></div>
       <div id="tools">
-        <button id="knife" title="Кухонный нож (K)" aria-label="Кухонный нож" aria-pressed="false">
-          <svg viewBox="0 0 24 24"><path d="M3 21l-1-2 6-6 3 3-6 6zM9 12l9-9 4-1c-1 6-4 10-9 14z" /></svg
-          >Нож
+        <button id="cancelMode" hidden aria-label="Убрать генератор"></button>
+        <button id="menu" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" /></svg
+          >Меню
         </button>
-        <button id="spawn">＋ NPC</button>
       </div>
       <div id="result" aria-live="polite"></div>
       <div id="condition"></div>
     </div>
-    <dialog id="modes">
-      <header>Генератор NPC<button onclick="this.closest('dialog').close()">×</button></header>
-      <p>
-        Выберите персонажа и коснитесь пола или ступеньки. В комнате помещаются четыре NPC. Дружелюбные в
-        зелёном защищают мирных от агрессоров в красном. Игрока никто не атакует.
-      </p>
-      <button id="peace">Обычный</button><button id="friend">Дружелюбный</button
-      ><button id="enemy">Агрессор</button><button id="off">Убрать генератор</button
-      ><button id="clearRoom">Начать заново</button>
+    <div id="recovery" hidden>
+      <section>
+        <strong id="riseTitle" role="status"></strong>
+        <div id="riseTrack"><i id="riseFill"></i></div>
+        <span id="riseHelp">Нажимайте на экран, чтобы встать быстрее</span>
+        <button id="restartGame" hidden>Начать заново</button>
+      </section>
+    </div>
+    <dialog id="modes" aria-label="Меню">
+      <header>
+        <nav aria-label="Разделы меню">
+          <button id="spawn" aria-controls="characters">NPC</button>
+          <button id="weapons" aria-controls="arsenal">Оружие</button>
+          <button id="server" aria-controls="rules">Сервер</button>
+        </nav>
+        <button id="dismiss" aria-label="Закрыть меню">×</button>
+      </header>
+      <section id="characters">
+        <div class="choices">
+          <button id="peace">
+            <svg viewBox="0 0 32 32">
+              <circle cx="16" cy="10" r="6" />
+              <path d="M5 28v-2a11 8 0 0 1 22 0v2" />
+            </svg>
+            Обычный<small>Мирный</small>
+          </button>
+          <button id="friend">
+            <svg viewBox="0 0 32 32"><path d="M16 3 27 7v8q0 8-11 14Q5 23 5 15V7zM11 16l3 3 7-7" /></svg>
+            Дружелюбный<small>Защищает</small>
+          </button>
+          <button id="enemy">
+            <svg viewBox="0 0 32 32"><path d="m16 3 13 24H3zM16 12v6M16 22v.3" /></svg>
+            Агрессор<small>Нападает</small>
+          </button>
+        </div>
+        <footer>
+          <span id="population"></span><button id="off">Убрать генератор</button
+          ><button id="clearRoom">Начать заново</button>
+        </footer>
+      </section>
+      <section id="arsenal" hidden>
+        <div class="choices">
+          <button id="unarmed" aria-pressed="true">
+            <svg viewBox="0 0 24 24"><path /></svg>Кулаки
+          </button>
+          <button id="knife" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M3 21l-1-2 6-6 3 3-6 6zM9 12l9-9 4-1c-1 6-4 10-9 14z" /></svg
+            >Кухонный нож
+          </button>
+        </div>
+        <footer>Выберите оружие и нажмите жёлтую кнопку для удара.</footer>
+      </section>
+      <section id="rules" hidden>
+        <label for="react">NPC реагируют на меня<input type="checkbox" id="react" /></label>
+        <p id="reactionInfo"></p>
+      </section>
     </dialog>
     <dialog id="settings">
       <header>Настройки<button id="close" aria-label="Закрыть">×</button></header>
@@ -66,15 +115,22 @@
         ладонь для броска. Касание (Q) — окликнуть человека или коснуться предмета.
       </p>
       <p>
-        Нож (K) — взять или убрать кухонный нож. Жёлтая кнопка (H) — удар. Удерживайте 0,6 с для сильного
-        удара. Вблизи можно коснуться конкретного места на теле. Приближение (Z) удерживает лицо в кадре.
-        Дистанция удара до 1,8 м.
+        Меню (M) — персонажи, оружие и правила комнаты. Нож (K) — взять или убрать кухонный нож. Жёлтая
+        кнопка (H) — удар. Удерживайте 0,6 с для сильного удара. Вблизи можно коснуться конкретного места
+        на теле. Приближение (Z) удерживает лицо в кадре. Дистанция удара до 1,8 м.
       </p>
       <p>
         Удар по лежащему NPC задерживает подъём. Если до него далеко, подойдите и присядьте. Когда NPC
         теряет равновесие, он может ухватиться за поручень или край ящика.
       </p>
-      <p>Пробел — прыжок, C — присесть, Shift — бег. R — вернуть NPC, T — замедлить время.</p>
+      <p>
+        Пробел — прыжок, C — присесть, X — лечь или встать, Shift — бег. R — вернуть NPC, T — замедлить
+        время.
+      </p>
+      <p>
+        Меню → Сервер → «NPC реагируют на меня» включает бой с игроком. При нокдауне или нокауте
+        нажимайте на экран или пробел, чтобы быстрее встать.
+      </p>
     </dialog>
     <div id="load">KINETIC<progress></progress></div>
     <script type="module" src="./src/main.js"></script>

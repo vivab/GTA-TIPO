@@ -41,8 +41,8 @@ export class Drops {
       skeleton.bones.map((b, i) => [b.name, { bone: b, inv: skeleton.boneInverses[i] }]),
     )
     this.particles = new T.InstancedMesh(
-      new T.SphereGeometry(1, 7, 5),
-      new T.MeshStandardMaterial({ color: 0x850d0a, roughness: 0.2 }),
+      new T.ConeGeometry(1, 2, 4, 1, false),
+      new T.MeshBasicMaterial({ color: 0x70080b, transparent: true, opacity: 0.83, depthWrite: false }),
       MAX_DROPS,
     )
     this.spots = new T.InstancedMesh(
@@ -80,15 +80,35 @@ export class Drops {
     this.flying = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
+  // Sample a cone around the spray axis. Small fast flecks travel further
+  // than the heavier centre, with a different spread for each burst.
+  spray(p, axis, count, speed, spread, scale = 1) {
+    const floor = ground(p.x, p.z)
+    const tangent = new V()
+      .crossVectors(axis, Math.abs(axis.y) > 0.9 ? new V(1, 0, 0) : new V(0, 1, 0))
+      .normalize()
+    const up = new V().crossVectors(tangent, axis)
+    for (let i = 0; i < count && this.flying.length < MAX_DROPS; i++) {
+      const size = Math.random() ** 2
+      const angle = Math.random() * Math.PI * 2
+      const radius = Math.sqrt(Math.random()) * spread
+      const v = axis
+        .clone()
+        .addScaledVector(tangent, Math.cos(angle) * radius)
+        .addScaledVector(up, Math.sin(angle) * radius * 0.66)
+        .normalize()
+        .multiplyScalar(speed * (0.5 + 0.65 * Math.random()) * (1 - 0.38 * size))
+      v.y += 0.21
+      if (p.y - floor < 0.19) v.y = Math.abs(v.y)
+      const r = scale * (0.0011 + 0.0034 * size)
+      this.flying.push({ p: p.clone(), v, r })
+    }
+  }
   spit() {
     const head = this.npc.b.head
     const mouth = head.localToWorld(new V(0, -0.031, 0.127))
     const forward = new V(0, -0.17, 1).transformDirection(head.matrixWorld)
-    for (let i = 0; i < 17 && this.flying.length < MAX_DROPS; i++) {
-      const v = forward.clone().multiplyScalar(1.1 + Math.random() * 1.7)
-      v.addScaledVector(new V().randomDirection(), 0.09 + 0.26 * Math.random())
-      this.flying.push({ p: mouth.clone(), v, r: 0.002 + Math.random() * 0.004 })
-    }
+    this.spray(mouth, forward, 17, 2.6, 0.38)
   }
   splash(hit, dir) {
     const stage = hit.mark?.stage ?? hit.stage
@@ -109,18 +129,13 @@ export class Drops {
       t.v.x += hit.tooth === 1 ? -0.53 : 0.53
     }
     const cloth = hit.surface === 'Sport'
-    const count = Math.floor((hit.sharp ? 34 : cloth ? 10 : 24) * force * (stage === 4 ? 1.45 : 1))
-    const floor = ground(start.x, start.z)
-    for (let i = 0; i < count && this.flying.length < MAX_DROPS; i++) {
-      const side = new V().randomDirection()
-      const v = side
-        .multiplyScalar(0.52 + Math.random())
-        .addScaledVector(axis, 0.32 + Math.random() * 0.54)
-      v.y += 0.21
-      v.multiplyScalar((cloth ? 0.63 : 1) * (0.72 + Math.random() * 1.14) * force)
-      if (start.y - floor < 0.24) v.y = Math.abs(v.y)
-      const r = 0.0019 + 0.0052 * Math.random() ** 2
-      this.flying.push({ p: start.clone(), v, r })
+    const speed = (cloth ? 1.8 : 3.85) * force
+    const count = Math.floor((hit.sharp ? 46 : cloth ? 16 : 33) * force * (stage === 4 ? 1.3 : 1))
+    const side = new V().crossVectors(axis, new V(0, 1, 0)).normalize()
+    for (const k of [-1, 1]) {
+      const aim = axis.clone().addScaledVector(side, k * 0.58)
+      aim.y += Math.random() * 0.32
+      this.spray(start, aim.normalize(), Math.ceil(count / 2), speed, 1.15)
     }
   }
   stain(p, r, v) {
@@ -186,7 +201,7 @@ export class Drops {
           .distanceTo(this.npc.b[care.bone].localToWorld(care.local.clone())) < 0.165
       m.bleedIn -= dt * (pressing ? 0.18 : 1)
       if (m.bleedIn > 0 || this.flying.length >= MAX_DROPS) continue
-      const interval = m.sharp ? 0.12 : m.stage === 4 ? 0.17 : 0.28
+      const interval = m.sharp ? 0.36 : m.stage === 4 ? 0.5 : 0.68
       m.bleedIn =
         interval *
         (1 + 7 * (m.fresh / duration) ** 1.4) *
@@ -194,14 +209,8 @@ export class Drops {
         (0.73 + Math.random() * 0.54)
       const normal = n.clone().transformDirection(frame)
       const p = m.center.clone().applyMatrix4(frame).addScaledVector(normal, 0.01)
-      const v = normal.multiplyScalar(0.16 + Math.random() * 0.24)
-      v.x += (Math.random() - 0.5) * 0.24
-      v.z += (Math.random() - 0.5) * 0.24
-      this.flying.push({
-        p,
-        v,
-        r: (m.sharp ? 0.0068 : m.stage === 4 ? 0.0058 : 0.0042) * (0.82 + Math.random() * 0.58),
-      })
+      const speed = (m.sharp ? 1.8 : 1.15) * (1 - (0.55 * m.fresh) / duration)
+      this.spray(p, normal, pressing ? 2 : m.sharp ? 6 : 4, speed, 1.38, 0.85)
     }
     const t = this.temp
     let count = 0
@@ -216,7 +225,7 @@ export class Drops {
       }
       t.position.copy(p)
       t.quaternion.setFromUnitVectors(down, v.clone().normalize())
-      t.scale.set(r, r * (1 + Math.min(1.7, Math.abs(v.y) * 0.45)), r)
+      t.scale.set(r, Math.min(0.034, r + v.length() * 0.0055), r)
       t.updateMatrix()
       this.particles.setMatrixAt(count++, t.matrix)
     }

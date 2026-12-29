@@ -18,6 +18,9 @@ const assert = require('node:assert')
     })
     await p.addInitScript(() => {
       window.requestAnimationFrame = () => 1
+      // Hold duration is independent of the test machine's software GPU.
+      window.inputTime = 1000
+      performance.now = () => window.inputTime
     })
     await p.goto(process.env.TEST_URL || 'http://127.0.0.1:3000')
     await p.waitForFunction(() => window.lab, {}, { polling: 100, timeout: 90000 })
@@ -40,7 +43,18 @@ const assert = require('node:assert')
     assert(await active('slow'))
     await tap('slow')
     await tap('use')
-    assert(await p.evaluate(() => lab.npc.soundTime > 1))
+    assert(await p.evaluate(() => !lab.player.enabled && lab.npc.soundTime <= 0))
+    async function toggle() {
+      await tap('menu')
+      await tap('server')
+      await tap('react')
+      await tap('dismiss')
+    }
+    await toggle()
+    await tap('use')
+    assert(await p.evaluate(() => lab.player.enabled && lab.npc.soundTime > 1))
+    await toggle()
+    assert(await p.evaluate(() => !lab.player.enabled && !lab.npc.soundTime))
     await tap('run')
     assert(await active('run'))
     await tap('run')
@@ -131,7 +145,9 @@ const assert = require('node:assert')
       })
       await step(3)
       await touch('touchStart', [{ id: 1, x: punch.x + punch.width / 2, y: punch.y + punch.height / 2 }])
-      await p.waitForTimeout(660)
+      await p.evaluate(() => {
+        window.inputTime += 660
+      })
       await touch('touchEnd', [])
       await step(28)
     }
@@ -221,6 +237,8 @@ const assert = require('node:assert')
       lab.camera.position.set(0, 1.47, 1.45)
       lab.camera.lookAt(0, 1.34, 0)
     })
+    await tap('menu')
+    await tap('weapons')
     await tap('knife')
     assert(await active('knife'))
     await tap('strike')
@@ -236,16 +254,21 @@ const assert = require('node:assert')
     )
     await step(310)
     assert(await p.evaluate(() => lab.blood.spots.count > 0))
-    await tap('knife')
+    await tap('menu')
+    await tap('weapons')
+    await tap('unarmed')
     assert(!(await active('knife')))
     await tap('reset')
     await p.evaluate(() => lab.camera.position.set(0, 1.47, 2.77))
     await step(15)
-    await tap('spawn')
+    await tap('menu')
     await tap('enemy')
     await p.evaluate(() => lab.camera.lookAt(2, 0, 1))
     await p.touchscreen.tap(422, 195)
-    await step(190)
+    // Check the first hit. A conscious NPC may counter later.
+    await p.evaluate(() => {
+      for (let i = 0; i < 320 && !lab.actors[0].health.total; i++) lab.update()
+    })
     assert(
       await p.evaluate(
         () =>
@@ -259,7 +282,7 @@ const assert = require('node:assert')
       lab.camera.position.set(4.1, 1.47, 1)
       lab.camera.lookAt(4.1, 0.85, -2.14)
     })
-    await tap('spawn')
+    await tap('menu')
     await tap('peace')
     await p.touchscreen.tap(422, 195)
     await step(25)
@@ -268,7 +291,7 @@ const assert = require('node:assert')
       lab.camera.position.set(-5.4, 1.47, -4)
       lab.camera.lookAt(-5.4, 0, 13.43)
     })
-    await tap('spawn')
+    await tap('menu')
     await tap('friend')
     await p.touchscreen.tap(422, 195)
     await step(12)
@@ -276,6 +299,54 @@ const assert = require('node:assert')
       await p.evaluate(() => lab.actors[3]?.friendly && !lab.actors[3].hostile && lab.actors[3].enemy),
     )
     assert(await p.evaluate(() => lab.actors.length === 4 && lab.actors[3].home.z > 12))
+    await p.evaluate(() => {
+      const a = lab.actors[1]
+      a.home = lab.camera.position.clone().set(7, 0, 5)
+      a.reset()
+      lab.camera.position.set(7, 1.47, 5.75)
+    })
+    await toggle()
+    await step(24)
+    assert(await p.evaluate(() => lab.player.hits > 0 && lab.actors[1].target === lab.player))
+    await toggle()
+    const hits = await p.evaluate(() => lab.player.hits)
+    await step(65)
+    assert(await p.evaluate((h) => lab.player.hits === h && lab.actors[1].target !== lab.player, hits))
+    await tap('prone')
+    await step(34)
+    assert(await p.evaluate(() => lab.player.prone && lab.camera.position.y < 0.28))
+    await tap('prone')
+    await step(30)
+    assert(await p.evaluate(() => !lab.player.prone && lab.camera.position.y > 1.4))
+    await toggle()
+    await p.evaluate(() => {
+      lab.actors[1].reset()
+      lab.camera.position.set(7, 1.47, 5.75)
+    })
+    const seen = await p.evaluate(() => {
+      const modes = new Set()
+      for (let i = 0; i < 1150; i++) {
+        lab.update()
+        if (lab.player.down) modes.add(lab.player.down)
+        if (lab.player.down === 'ko') break
+      }
+      return [...modes]
+    })
+    assert(seen.includes('kd') && seen.includes('ko'))
+    await step(33)
+    const remaining = await p.evaluate(() => lab.player.remaining)
+    assert(
+      await p.evaluate(
+        () =>
+          document.getElementById('recovery').classList.contains('blackout') &&
+          lab.camera.position.y < 0.3,
+      ),
+    )
+    await p.screenshot({ path: 'test-blackout.jpg', quality: 90 })
+    for (let i = 0; i < 6; i++) await p.touchscreen.tap(420, 198)
+    assert(await p.evaluate((before) => lab.player.remaining < before - 1, remaining))
+    await step(Math.ceil(remaining * 60))
+    assert(await p.evaluate(() => !lab.player.down && document.getElementById('recovery').hidden))
     assert.deepEqual(errors, [])
     console.log('PASS mobile controls and camera, no runtime errors')
   } finally {

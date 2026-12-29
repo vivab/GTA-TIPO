@@ -179,6 +179,8 @@ export class Trauma {
     this.chip = 0
     this.missing = 0
     this.blackouts = 0
+    this.airway = 0
+    this.gasp = 0
     this.spitPose = 0
     this.spitDelay = null
     this.spitCooldown = 0
@@ -200,6 +202,13 @@ export class Trauma {
         mark.flowAge += dt - delay
       }
     }
+  }
+  breathing(dt, awake) {
+    this.gasp = 0
+    if (!this.airway || !awake) return
+    this.airway = Math.max(0, this.airway - dt)
+    const phase = this.airway * 5.7 + 0.64 * Math.sin(this.airway * 3.2)
+    this.gasp = (0.19 + 0.81 * Math.max(0, Math.sin(phase)) ** 3) * Math.min(1, this.airway * 1.6)
   }
   updateSpit(dt, awake) {
     this.spitCooldown = Math.max(0, this.spitCooldown - dt)
@@ -244,6 +253,15 @@ export class Trauma {
     else if (zone === 'forehead' && stage === 1) event = 'Ушиб лба'
     else if (zone === 'neck' && stage === 1) event = 'Ушиб шеи'
     else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
+    // A variable response for this game, not a medical prognosis.
+    if (sharp && zone === 'neck') {
+      const severe = this.airway > 0 || Math.random() < 0.78
+      this.airway = severe ? 6.2 + charge * 2.6 : 1.55
+      event = severe ? 'Сбитое дыхание' : 'Порез'
+      state.stamina *= severe ? 0.43 : 0.82
+      state.balance *= severe ? 0.64 : 0.91
+      if (severe && !this.spitCooldown && this.spitDelay === null) this.spitDelay = 1.27
+    }
     this.regions.set(key, { load, blunt, stage, zone, label: hit.label, event })
     this.last = { ...hit, event, stage, charge, tooth, sharp }
     if (

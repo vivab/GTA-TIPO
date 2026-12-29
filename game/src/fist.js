@@ -21,42 +21,8 @@ export function makeFist(model, camera) {
   const y = new V().crossVectors(z, x).normalize()
   x.crossVectors(y, z).normalize()
   const basis = new T.Matrix4().makeBasis(x, y, z).invert()
-  // The four fingers close towards the palm. Keep the thumb outside
-  // the curled fingers. Axes are expressed in the wrist's local frame.
-  const frame = basis.clone().invert()
-  for (const [finger, spread] of [
-    ['index', 0.13],
-    ['middle', 0.035],
-    ['ring', -0.045],
-    ['pinky', -0.1],
-    ['thumb', 0],
-  ]) {
-    const dirs =
-      finger === 'thumb'
-        ? [
-            [-0.25, -0.85, -0.54],
-            [0.46, -0.64, -0.83],
-            [1, -0.16, -0.46],
-          ]
-        : [
-            [spread, -1, -0.18],
-            [spread, -0.13, 1],
-            [spread, 0.84, 0.64],
-          ]
-    let parent = new T.Quaternion()
-    for (let i = 0; i < 3; i++) {
-      const bone = get(finger + '_0' + (i + 1))
-      const initial = (i === 2 ? bone : get(finger + '_0' + (i + 2))).position
-        .clone()
-        .normalize()
-        .applyQuaternion(parent)
-      const dir = new V(...dirs[i]).transformDirection(frame)
-      const turn = new T.Quaternion().setFromUnitVectors(initial, dir)
-      const final = turn.multiply(parent)
-      bone.quaternion.copy(parent.clone().invert().multiply(final))
-      parent = final
-    }
-  }
+  const pose = fingerPose(get, basis.clone().invert())
+  for (const [name, q] of Object.entries(pose)) rig.getObjectByName(name).quaternion.copy(q)
   rig.updateMatrixWorld(true)
   const indices = [],
     xyz = [],
@@ -147,4 +113,57 @@ export function makeFist(model, camera) {
       }
     },
   }
+}
+
+function fingerPose(get, frame) {
+  // The four fingers close towards the palm. Keep the thumb outside
+  // the curled fingers. Axes are expressed in the wrist's local frame.
+  const pose = {}
+  for (const [finger, spread] of [
+    ['index', 0.13],
+    ['middle', 0.035],
+    ['ring', -0.045],
+    ['pinky', -0.1],
+    ['thumb', 0],
+  ]) {
+    const dirs =
+      finger === 'thumb'
+        ? [
+            [-0.25, -0.85, -0.54],
+            [0.46, -0.64, -0.83],
+            [1, -0.16, -0.46],
+          ]
+        : [
+            [spread, -1, -0.18],
+            [spread, -0.13, 1],
+            [spread, 0.84, 0.64],
+          ]
+    let parent = new T.Quaternion()
+    for (let i = 0; i < 3; i++) {
+      const bone = get(finger + '_0' + (i + 1))
+      const initial = (i === 2 ? bone : get(finger + '_0' + (i + 2))).position
+        .clone()
+        .normalize()
+        .applyQuaternion(parent)
+      const dir = new V(...dirs[i]).transformDirection(frame)
+      const turn = new T.Quaternion().setFromUnitVectors(initial, dir)
+      const final = turn.multiply(parent)
+      pose[bone.name] = parent.clone().invert().multiply(final)
+      parent = final
+    }
+  }
+
+  return pose
+}
+
+export function fists(b) {
+  const get = (name) => b[name + '_r']
+  const x = get('pinky_01').position.clone().sub(get('index_01').position).normalize()
+  const z = get('hand').position.clone().negate().normalize()
+  const y = new V().crossVectors(z, x).normalize()
+  x.crossVectors(y, z).normalize()
+  const pose = fingerPose(get, new T.Matrix4().makeBasis(x, y, z))
+  for (const [name, q] of Object.entries(pose))
+    pose[name.slice(0, -1) + 'l'] = new T.Quaternion(q.x, -q.y, -q.z, q.w)
+  return pose
 }

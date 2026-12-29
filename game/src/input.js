@@ -18,6 +18,7 @@ const icons = {
     'Прыжок',
     'M14 7a1.6 1.6 0 1 1-3.2 0A1.6 1.6 0 0 1 14 7M4 13l4-3 5 1 4-4 1-5M13 11l-2 5-6-1-2 3M11 16l5 2 2 4',
   ],
+  prone: ['Лечь на живот', 'M2 19h20M2 15h6l4-3 5 2 3 2h-6l-2-2M22 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0'],
   duck: ['Присесть', 'M16 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0M20 14l-5-1-4-4-5 6 8 1 2 5h4M6 15l5 5H3'],
   strike: [
     'Удар · удерживайте для сильного удара',
@@ -42,11 +43,13 @@ export function controls(act, look) {
   const map = {
     Space: 'jump',
     KeyC: 'duck',
+    KeyX: 'prone',
     KeyQ: 'use',
     KeyE: 'grab',
     KeyF: 'push',
     KeyH: 'strike',
-    KeyK: 'knife',
+    KeyK: 'toggleKnife',
+    KeyM: 'menu',
     KeyZ: 'focus',
     KeyR: 'reset',
     KeyT: 'slow',
@@ -73,7 +76,11 @@ export function controls(act, look) {
     btn.innerHTML =
       '<svg viewBox="0 0 24 24"><path d="' + path + '"/></svg>' + (id === 'slow' ? '<b>1×</b>' : '')
     $(
-      ['gear', 'reset', 'slow', 'focus'].includes(id) ? 'top' : id === 'run' ? 'move' : 'actions',
+      ['gear', 'reset', 'slow', 'focus'].includes(id)
+        ? 'top'
+        : ['run', 'prone'].includes(id)
+          ? 'move'
+          : 'actions',
     ).append(btn)
     btn.onpointerdown = (e) => {
       e.preventDefault()
@@ -92,9 +99,13 @@ export function controls(act, look) {
       }
     }
   }
-  $('knife').onclick = () => act('knife')
+
   window.onkeydown = (e) => {
     if (document.querySelector('dialog[open]')) return
+    if (!$('recovery').hidden) {
+      if (e.code === 'Space' && !e.repeat) act('recover')
+      return
+    }
     keys[e.code] = true
     if (!e.repeat && map[e.code]) press(map[e.code])
   }

@@ -1,3 +1,6 @@
+import { combatAudio, recoveryView } from './recovery.js'
+import { setupMenu } from './menu.js'
+import { PlayerTarget, planCrowd } from './encounter.js'
 import { kitchenKnife } from './knife.js'
 import { PlayerMotion } from './movement.js'
 import { defend } from './defense.js'
@@ -51,6 +54,7 @@ async function start() {
     knife.equip(on)
     $('knife').classList.toggle('active', on)
     $('knife').setAttribute('aria-pressed', String(on))
+    $('unarmed').setAttribute('aria-pressed', String(!on))
     $('strike').title = on ? 'Удар ножом' : 'Удар кулаком'
     $('strike').setAttribute('aria-label', $('strike').title)
     $('strike')
@@ -64,7 +68,7 @@ async function start() {
   npc.id = 1
   let aimed = null,
     mode = null
-  $('spawn').onclick = () => $('modes').showModal()
+  const player = new PlayerTarget(camera.position)
   $('clearRoom').onclick = () => location.reload()
   for (const key of ['peace', 'friend', 'enemy', 'off'])
     $(key).onclick = () => {
@@ -76,7 +80,10 @@ async function start() {
         carry.grab(null)
         $('grab').classList.remove('active')
       }
-      $('spawn').textContent = mode ? $(mode).textContent : '＋ NPC'
+      $('cancelMode').hidden = !mode
+      $('cancelMode').textContent = mode
+        ? { peace: 'Обычный', friend: 'Дружелюбный', enemy: 'Агрессор' }[mode] + ' ×'
+        : ''
       $('modes').close()
       if (mode) message('Коснитесь пола или ступеньки')
     }
@@ -183,8 +190,23 @@ async function start() {
     run = false,
     base = 0,
     vy = 0,
-    notice = 0,
-    audio
+    notice = 0
+  const audio = combatAudio()
+  const showRecovery = recoveryView(player, camera, audio)
+  player.onHit = (power) => {
+    audio.impact(power)
+    if (!player.down) return
+    focusOn(false)
+    if (mode) $('off').click()
+    if (carry.held) carry.grab(null)
+    pending = null
+    fist.reset()
+    velocity.setScalar(0)
+    duck = run = false
+    for (const id of ['duck', 'run', 'grab', 'prone']) $(id).classList.remove('active')
+    $('prone').title = 'Лечь на живот'
+    $('prone').setAttribute('aria-label', 'Лечь на живот')
+  }
   const velocity = new V()
   function direction() {
     return camera.getWorldDirection(new V())
@@ -214,23 +236,6 @@ async function start() {
   function message(s) {
     $('hint').textContent = s
     notice = performance.now() + 1400
-  }
-  function sound() {
-    const Audio = window.AudioContext || window.webkitAudioContext
-    if (!Audio) return
-    audio ??= new Audio()
-    audio.resume().catch(() => {})
-    const o = audio.createOscillator(),
-      g = audio.createGain()
-    o.type = 'sine'
-    o.frequency.value = 1050
-    o.frequency.exponentialRampToValueAtTime(1580, audio.currentTime + 0.17)
-    o.connect(g)
-    g.connect(audio.destination)
-    g.gain.value = 0.07
-    g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.3)
-    o.start()
-    o.stop(audio.currentTime + 0.31)
   }
   function strike(power, screen) {
     if (pending) return
@@ -284,7 +289,7 @@ async function start() {
       local,
       side,
       dir,
-      power,
+      power: power * player.state.strength,
       ticks: 6 + Math.round(power * 2),
     }
   }
@@ -314,6 +319,7 @@ async function start() {
   }
   function impact(npc) {
     return (result) => {
+      if (npc.root.position.distanceTo(camera.position) < 6) audio.impact(result.charge * 0.65)
       const row = document.createElement('li')
       row.textContent = [
         actors.length > 1 ? '№' + npc.id : '',
@@ -346,6 +352,11 @@ async function start() {
   }
   npc.onImpact = impact(npc)
   function act(id, duration = 0, screen = null) {
+    if (player.down) {
+      if (id === 'recover') player.hurry()
+      return
+    }
+    if (player.rise && ['strike', 'push', 'grab', 'jump', 'prone', 'duck'].includes(id)) return
     const t = target(),
       dir = direction()
     switch (id) {
@@ -357,10 +368,15 @@ async function start() {
       case 'strike':
         strike(clamp(duration / 620, 0, 1), screen)
         break
+      case 'menu':
+        $('menu').click()
+        break
+      case 'toggleKnife':
+      case 'unarmed':
       case 'knife':
         if (mode) $('off').click()
         if (carry.held) carry.grab(null)
-        equip(!knife.equipped)
+        equip(id === 'toggleKnife' ? !knife.equipped : id === 'knife')
         message(knife.equipped ? 'Кухонный нож · нажмите кнопку удара' : 'Кулаки')
         break
       case 'gear':
@@ -385,19 +401,29 @@ async function start() {
         message('NPC восстановлен')
         break
       case 'run':
-        run = !run
+        if (!player.prone) run = !run
         break
       case 'duck':
         duck = !duck
+        player.prone = false
+        break
+      case 'prone':
+        if (vy > 0 || base > ground(camera.position.x, camera.position.z) + 0.02) break
+        player.prone = !player.prone
+        duck = run = false
         break
       case 'jump':
+        if (player.prone) {
+          player.prone = false
+          break
+        }
         if (base <= ground(camera.position.x, camera.position.z) + 0.01 && vy <= 0) vy = 4.35
         break
       case 'use':
         if (t?.size) t.body.applyImpulse(dir.multiplyScalar(t.body.mass() * 1.25), true)
         else {
-          sound()
-          npc.hear(camera.position)
+          audio.whistle()
+          if (player.enabled) npc.hear(camera.position)
           message('Свист')
         }
         break
@@ -437,10 +463,13 @@ async function start() {
         break
       }
     }
-    for (const [id, value] of Object.entries({ duck, run, slow, grab: carry.held }))
+    $('prone').title = player.prone ? 'Встать' : 'Лечь на живот'
+    $('prone').setAttribute('aria-label', $('prone').title)
+    for (const [id, value] of Object.entries({ prone: player.prone, duck, run, slow, grab: carry.held }))
       $(id).classList.toggle('active', !!value)
   }
   const { keys, stick } = controls(act, (dx, dy) => {
+    if (player.down) return
     const speed = ($('sense').value * 1.52) / innerHeight
     if (focus) {
       offsetX = clamp(offsetX - (dx * speed) / camera.zoom, -0.65, 0.65)
@@ -452,16 +481,30 @@ async function start() {
     camera.rotation.x = clamp(camera.rotation.x - dy * speed, -1.47, 1.47)
   })
   const fistPath = $('strike').querySelector('path').getAttribute('d')
+  $('unarmed').querySelector('path').setAttribute('d', fistPath)
+  setupMenu(actors, player, act)
   function update() {
     const dt = step,
       c = camera.position
+    player.step(dt)
+    const low = player.down || player.prone
     const input = new V(stick.x + +!!keys.KeyD - +!!keys.KeyA, 0, stick.y + +!!keys.KeyS - +!!keys.KeyW)
     input
       .clampLength(0, 1)
       .applyAxisAngle(new V(0, 1, 0), camera.rotation.y)
-      .multiplyScalar(duck ? 1.41 : run || keys.ShiftLeft ? 5 : 2.55)
+      .multiplyScalar(
+        player.down || player.rise
+          ? 0
+          : player.prone
+            ? 0.53
+            : duck
+              ? 1.41
+              : run || keys.ShiftLeft
+                ? 5
+                : 2.55,
+      )
     velocity.lerp(input, 0.21)
-    const next = motion.step(c, velocity, actors, carry.held, duck, dt)
+    const next = motion.step(c, velocity.clone().add(player.recoil), actors, carry.held, duck, dt, low)
     c.x = next.x
     c.z = next.z
     const floor = ground(c.x, c.z)
@@ -471,13 +514,20 @@ async function start() {
       base = floor
       vy = 0
     }
-    c.y = T.MathUtils.damp(c.y, base + (duck ? 0.94 : 1.47) + motion.bob, 19, dt)
+    const height = low
+      ? 0.235
+      : duck
+        ? 0.94
+        : 1.47 - 1.235 * T.MathUtils.smoothstep(player.rise, 0, 0.88)
+    c.y = T.MathUtils.damp(c.y, base + height + motion.bob, low ? 7 : 19, dt)
     carry.update(dt)
     if (pending && --pending.ticks === 0) contactStrike()
+    planCrowd(actors, player)
+    for (const n of actors) if (n.hostile) fight(n, actors, dt, player)
     for (const n of actors) {
-      fight(n, actors, dt)
+      if (!n.hostile) fight(n, actors, dt, player)
       defend(n, actors, dt)
-      n.tick(dt, c)
+      n.tick(dt, c, player.enabled)
     }
     world.step()
     for (const n of actors) {
@@ -490,6 +540,7 @@ async function start() {
     aimFace()
     fist.tick(dt)
     knife.tick(dt)
+    showRecovery(dt)
     const state = npc.trauma.down
     const condition = npc.grip.current?.latched
       ? 'ДЕРЖИТСЯ'
@@ -558,6 +609,7 @@ async function start() {
       props,
       carry,
       knife,
+      player,
       camera,
       act,
       target,

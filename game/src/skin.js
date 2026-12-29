@@ -129,13 +129,11 @@ for(int i=0;i<markCount;i++){
   float stream=abs(flow.x-.055-wav-.045*flow.y);
   float width=(sharp?.135:stage>3.5?.123:.094)*(.95-.115*flow.y+.26*medium.r);
   float drip=(1.-smoothstep(.018,max(.024,width),stream))*(1.-smoothstep(tail-.09,tail+.07,flow.y))*smoothstep(-.11,.03,flow.y);
-  float drop=(1.-smoothstep(.037,.126,length(vec2(stream,(flow.y-tail)*.67))))*smoothstep(.1,.45,time);
   float fork=abs(flow.x+.25+wav*.62+.07*flow.y);
   float second=(1.-smoothstep(.018,.075,fork))*smoothstep(-.07,.15,flow.y)*(1.-smoothstep(tail*.54,tail*.58+.04,flow.y));
-  float moving=fract(time*.41+variant)*tail;
-  float bead=(1.-smoothstep(.045,.157,length(vec2(stream,(flow.y-moving)*.56))))*(1.-smoothstep(24.,45.,time));
+  float specks=step(.73,medium.r)*step(.68,fine.g)*(1.-smoothstep(.85,2.52,dist));
   float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
-  float blood=clamp(max(max(cut,bead),max(drip,drop))+.53*scratch+.38*halo+second*(.38+.35*variant),0.,1.)*edge;
+  float blood=clamp(max(cut,drip)+.8*specks+.53*scratch+.38*halo+second*(.38+.35*variant),0.,1.)*edge;
   vec3 red=mix(vec3(.235,.003,.006),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
   skinWet=max(skinWet,blood*(1.-smoothstep(21.,52.,time)));
@@ -272,7 +270,11 @@ export class Skin {
       if (mesh.material.name !== 'Lashes')
         f[f.length - 1] = Math.min(
           1,
-          mouth * 0.165 + trauma.spitPose * 0.55 + trauma.flinch * 0.49 + (trauma.sleep > 0 ? 0.22 : 0),
+          trauma.gasp * 0.79 +
+            mouth * 0.165 +
+            trauma.spitPose * 0.55 +
+            trauma.flinch * 0.49 +
+            (trauma.sleep > 0 ? 0.22 : 0),
         )
     }
   }

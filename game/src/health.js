@@ -1,6 +1,30 @@
+import { MathUtils } from 'three'
 import { isHead } from './impact.js'
 const capacity = 152
 const leg = /^(thigh|shin|foot)/
+export function freshState() {
+  return {
+    stamina: 1,
+    fatigue: 0,
+    fear: 0,
+    stress: 0,
+    aggression: 0,
+    pain: 0,
+    consciousness: 1,
+    balance: 1,
+    strength: 1,
+  }
+}
+export function recoverState(s, injury, dt, recovering) {
+  const { clamp, damp } = MathUtils
+  for (const k of ['fear', 'pain', 'aggression', 'stress'])
+    s[k] = clamp(s[k] - dt * { fear: 0.065, pain: 0.035, aggression: 0.07, stress: 0.046 }[k], 0, 1)
+  s.fatigue = damp(s.fatigue, 1 - s.stamina, 1, dt)
+  const alert = clamp(1 - s.pain * 0.37 - s.stress * 0.09 - injury.shock * 0.49, 0.14, 1)
+  s.consciousness = injury.sleep > 0 ? 0 : damp(s.consciousness, alert, recovering ? 1.18 : 3, dt)
+  s.strength = clamp(1 - s.fatigue * 0.45 - s.pain * 0.32, 0.35, 1)
+  s.strength *= 1 - Math.min(0.25, injury.blackouts * 0.055) - (0.24 * recovering) / 11
+}
 export function assess(t) {
   let total = 0,
     left = 0,

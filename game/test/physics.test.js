@@ -885,3 +885,191 @@ test('mouth reaction pauses while unconscious and emits once from the face', asy
   assert.equal(npc.blood.flying.length, 17)
   world.free()
 })
+test('server toggle, range, cover and defender priority', async () => {
+  const { npc, world, step } = await create()
+  const { PlayerTarget } = await import('../src/encounter.js')
+  const { fight } = await import('../src/actors.js')
+  const player = new PlayerTarget(new V(0, 1.47, 0.73))
+  npc.hostile = true
+  step(12)
+  const advance = (count) => {
+    for (let i = 0; i < count; i++) {
+      fight(npc, [npc], 1 / 60, player)
+      npc.tick(1 / 60, player.position, player.enabled)
+      world.step()
+      npc.sync()
+    }
+  }
+  advance(30)
+  assert.equal(npc.target, null)
+  player.enabled = true
+  const barrier = world.createCollider(R.ColliderDesc.cuboid(1, 1, 0.04).setTranslation(0, 1, 0.4))
+  advance(32)
+  assert.equal(npc.target, player)
+  assert.equal(player.hits, 0)
+  world.removeCollider(barrier, true)
+  advance(70)
+  assert.ok(player.hits >= 1 && player.recoil.length() > 0 && player.flash > 0)
+  const ally = await create()
+  ally.npc.friendly = true
+  // Leave more than the target retention margin even after a lateral hop.
+  ally.npc.root.position.set(3, 0, 0)
+  const other = await create()
+  other.npc.hostile = true
+  other.npc.root.position.set(3, 0, 0.7)
+  const group = [npc, ally.npc, other.npc]
+  fight(ally.npc, group, 1 / 60, player)
+  assert.ok(ally.npc.target === npc)
+  player.enabled = false
+  const hits = player.hits
+  advance(100)
+  assert.equal(player.hits, hits)
+  assert.equal(npc.target, null)
+  fight(ally.npc, group, 1 / 60, player)
+  assert.ok(ally.npc.target === other.npc)
+  for (const w of [world, ally.world, other.world]) w.free()
+})
+test('crowd makes space for a fallen NPC to recover under a bystander', async () => {
+  const { npc, world, step } = await create()
+  const { planCrowd } = await import('../src/encounter.js')
+  npc.id = 1
+  step(15)
+  npc.push(new V(0, 0, -1), 2.3)
+  step(105)
+  const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const other = new Person(new Scene(), scene, world, R, [])
+  other.id = 2
+  other.home = npc.b.spine_03
+    .getWorldPosition(new V())
+    .setY(0)
+    .add(new V(0.31, 0, 0))
+  other.reset()
+  const actors = [npc, other]
+  planCrowd(actors)
+  assert.ok(npc.spaceBlocked)
+  for (let i = 0; i < 460; i++) {
+    planCrowd(actors)
+    for (const n of actors) n.tick(1 / 60, new V(0, 1.47, 3), false)
+    world.step()
+    for (const n of actors) n.sync()
+  }
+  const gap = npc.root.position.distanceTo(other.root.position)
+  console.log('gap after recovering', gap, npc.phase)
+  assert.equal(npc.phase, 'idle')
+  assert.ok(gap > 0.5)
+  world.free()
+})
+test('neck cut interrupts attacks, changes breathing and is cleared by reset', async () => {
+  const { npc, world, step } = await create()
+  const { fight } = await import('../src/actors.js')
+  step(20)
+  const hit = headRay(npc, 0, 1.544)
+  assert.equal(hit.zone, 'neck')
+  const result = npc.strike({ ...hit, weapon: 'knife' }, new V(0, 0, -1), 0)
+  assert.ok(result.sharp && npc.trauma.airway > 0)
+  assert.equal(npc.care.bone, 'neck_01')
+  step(42)
+  assert.ok(npc.trauma.gasp > 0 && npc.state.stamina < 0.85)
+  npc.hostile = true
+  fight(npc, [npc], 1 / 60)
+  assert.equal(npc.attackPoint, null)
+  npc.trauma.sleep = 1
+  step(2)
+  assert.equal(npc.trauma.gasp, 0)
+  npc.reset()
+  assert.equal(npc.trauma.airway, 0)
+  assert.equal(npc.trauma.gasp, 0)
+  world.free()
+})
+test('spray fans outward and leaves persistent marks', async () => {
+  const { npc, world } = await create()
+  const { Drops } = await import('../src/drops.js')
+  const spray = new Drops(new Scene(), npc)
+  spray.splash(
+    { sharp: true, stage: 4, world: new V(0, 1.3, 0), charge: 1, surface: 'Skin' },
+    new V(0, 0, -1),
+  )
+  assert.ok(spray.flying.length > 48)
+  const spread = spray.flying.map((f) => f.v.x)
+  assert.ok(Math.max(...spread) - Math.min(...spread) > 1.5)
+  assert.equal(spray.particles.geometry.type, 'ConeGeometry')
+  const count = spray.flying.length
+  for (let i = 0; i < 240; i++) spray.tick(1 / 60)
+  assert.equal(spray.spots.count, count)
+  world.free()
+})
+test('combat footwork, player knockdown, blackout, reduced strength and recovery', async () => {
+  const { PlayerTarget, planCrowd } = await import('../src/encounter.js')
+  const { fight } = await import('../src/actors.js')
+  const { npc, step, world } = await create()
+  const player = new PlayerTarget(new V(0, 1.47, 2.4))
+  npc.hostile = true
+  npc.id = 2
+  player.enabled = true
+  step(10)
+  let kd = false,
+    flight = 0,
+    stagger = 0,
+    dip = 0
+  for (let i = 0; i < 330 && player.down !== 'ko'; i++) {
+    player.step(1 / 60)
+    player.position.addScaledVector(player.recoil, 1 / 60)
+    player.position.y += ((player.down ? 0.235 : 1.47) - player.position.y) * 0.13
+    planCrowd([npc], player)
+    fight(npc, [npc], 1 / 60, player)
+    npc.tick(1 / 60, player.position, true)
+    world.step()
+    npc.sync()
+    if (player.down === 'kd') kd = true
+    if (npc.stance.lift > 0)
+      flight = Math.max(
+        flight,
+        Math.min(...['l', 'r'].map((s) => npc.b['foot_' + s].getWorldPosition(new V()).y)),
+      )
+    stagger = Math.max(stagger, Math.abs(npc.plants[1].point.z - npc.plants[-1].point.z))
+    dip = Math.max(dip, npc.stance.dip)
+  }
+  assert.ok(flight > 0.134 && stagger > 0.21 && dip > 0.04)
+  assert.ok(kd)
+  assert.equal(player.down, 'ko')
+  assert.equal(player.available, false)
+  const hits = player.hits
+  player.strike({}, new V(0, 0, 1), 1)
+  assert.equal(player.hits, hits)
+  const time = player.duration
+  for (let i = 0; i < 40; i++) player.hurry()
+  assert.ok(player.progress > 0.51 && player.progress < 0.55)
+  for (let i = 0; i < time * 0.58 * 60; i++) player.step(1 / 60)
+  assert.equal(player.down, null)
+  assert.ok(player.state.strength < 0.85)
+  world.free()
+})
+test('same damage budget for player and NPC, long recovery for more damage, no movement after death', async () => {
+  const { PlayerTarget } = await import('../src/encounter.js')
+  const { Trauma } = await import('../src/impact.js')
+  const { assess, freshState } = await import('../src/health.js')
+  const t = new Trauma(),
+    s = freshState(),
+    p = new PlayerTarget(new V())
+  p.enabled = true
+  let initial = 0,
+    last = 0
+  for (let i = 0; i < 130 && !p.health.dead; i++) {
+    const h = { zone: 'chest', key: 'chest', point: new V(), normal: new V(0, 0, 1), surface: 'Sport' }
+    p.strike(h, new V(0, 0, 1), 1)
+    t.record(h, 1, s)
+    const health = assess(t)
+    assert.equal(p.health.total, health.total)
+    assert.equal(p.health.dead, health.dead)
+    if (p.down === 'kd') {
+      initial ||= p.duration
+      last = p.duration
+    }
+    for (let j = 0; j < 1100; j++) p.step(1 / 60)
+  }
+  assert.ok(last > initial + 2)
+  assert.equal(p.down, 'dead')
+  p.hurry()
+  assert.equal(p.available, false)
+  assert.ok(p.health.dead)
+})
