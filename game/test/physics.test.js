@@ -17,7 +17,10 @@ gltf.buffers[0].uri = 'data:application/octet-stream;base64,' + file.subarray(en
 globalThis.ProgressEvent = class {}
 globalThis.document = {
   createElement: () => ({
-    getContext: () => ({ createRadialGradient: () => ({ addColorStop() {} }), fillRect() {} }),
+    getContext: () => ({
+      createRadialGradient: () => ({ addColorStop() {} }),
+      fillRect() {},
+    }),
   }),
 }
 function near(actual, want, epsilon = 0.025) {
@@ -286,9 +289,7 @@ test('conscious falling NPC reaches for a nearby rail, grips briefly and release
   const { npc, step, world } = await create()
   npc.supports.push({
     fixed: true,
-    col: world.createCollider(
-      R.ColliderDesc.cuboid(0.033, 0.033, 0.69).setTranslation(-0.76, 0.94, -1.03),
-    ),
+    col: world.createCollider(R.ColliderDesc.cuboid(0.033, 0.033, 0.69).setTranslation(-0.76, 0.94, -1.03)),
   })
   step(20)
   npc.push(new V(0, 0, -1), 2.0)
@@ -395,5 +396,101 @@ test('lasting injuries limit recovery to sitting, then lying, with death and man
   assert.equal(npc.state.consciousness, 0)
   npc.reset()
   assert.equal(npc.health.chance, 100)
+  world.free()
+})
+
+test('locomotion keeps the animation root near the physical body at a barrier', async () => {
+  const { npc, step, world } = await create()
+  world.createCollider(R.ColliderDesc.cuboid(1, 1.1, 0.12).setTranslation(0, 1.1, 1.5))
+  npc.hostile = true
+  npc.enemy = new V(0, 1.4, 4)
+  for (let i = 0; i < 240; i++) {
+    step(1)
+    const hip = npc.b.pelvis.getWorldPosition(new V())
+    assert.ok(hip.sub(npc.root.position).setY(0).length() < 0.32)
+  }
+  assert.ok(npc.root.position.z < 1.65)
+  assert.ok(npc.b.pelvis.getWorldPosition(new V()).z < 1.4)
+  assert.ok(npc.walk < 0.25)
+  world.free()
+})
+
+test('coordinated foot placement keeps a planted foot still while alternating steps', async () => {
+  const { npc, step, world } = await create()
+  npc.hostile = true
+  npc.enemy = new V(0, 1.4, 6)
+  const steps = { 1: 0, '-1': 0 }
+  for (let i = 0; i < 230; i++) {
+    const snapshot = Object.fromEntries(
+      [1, -1].map((k) => [k, { phase: npc.plants[k].phase, point: npc.plants[k].point.clone() }]),
+    )
+    step(1)
+    assert.ok([1, -1].some((k) => npc.plants[k].phase === 1))
+    for (const k of [1, -1]) {
+      const foot = npc.plants[k]
+      if (foot.phase === 0 && snapshot[k].phase === 1) steps[k]++
+      if (foot.phase === 1 && snapshot[k].phase === 1)
+        near(foot.point.distanceTo(snapshot[k].point), 0, 0.00001)
+    }
+  }
+  assert.ok(npc.root.position.z > 3)
+  assert.ok(steps[1] > 4 && steps[-1] > 4)
+  assert.ok(Math.abs(steps[1] - steps[-1]) <= 1)
+  world.free()
+})
+
+test('stair approach permits normal treads but not an abrupt sideways height jump', async () => {
+  const { npc, step, world } = await create()
+  for (let i = 0; i < 12; i++) {
+    const h = (i + 1) * 0.18
+    world.createCollider(
+      R.ColliderDesc.cuboid(1.45, h / 2, 0.16).setTranslation(4.1, h / 2, -0.94 - i * 0.32),
+    )
+  }
+  npc.home = new V(2, 0, -4.5)
+  npc.reset()
+  npc.hostile = true
+  npc.enemy = new V(4.8, 3.3, -4.5)
+  step(180)
+  assert.ok(npc.root.position.x < 2.67 && npc.root.position.y < 0.1)
+  npc.home = new V(4.1, 0, 0.2)
+  npc.reset()
+  npc.hostile = true
+  npc.enemy = new V(4.1, 3.5, -4.6)
+  step(300)
+  console.log('stair approach', npc.root.position.toArray())
+  assert.ok(npc.root.position.z < -2.0 && npc.root.position.y > 0.65)
+  world.free()
+})
+
+test('get-up recenters without a pose snap and hands off to dynamic bodies', async () => {
+  const { npc, step, world } = await create()
+  const tracked = ['pelvis', 'head', 'foot_l', 'foot_r', 'hand_l', 'hand_r']
+  step(40)
+  npc.push(new V(1, 0, 0), 2.4)
+  let reached = false,
+    resumed = false
+  for (let i = 0; i < 420; i++) {
+    const before = npc.phase
+    const points = tracked.map((key) => npc.b[key].getWorldPosition(new V()))
+    step(1)
+    if (before === 'fall' && npc.phase === 'rise') {
+      reached = true
+      for (let j = 0; j < tracked.length; j++)
+        assert.ok(points[j].distanceTo(npc.b[tracked[j]].getWorldPosition(new V())) < 0.1)
+    }
+    if (before === 'rise' && npc.phase === 'rise')
+      for (let j = 0; j < tracked.length; j++)
+        assert.ok(points[j].distanceTo(npc.b[tracked[j]].getWorldPosition(new V())) < 0.12)
+    if (before === 'rise' && npc.phase === 'idle') {
+      resumed = true
+      assert.ok(npc.body.parts.every(({ body }) => body.isDynamic()))
+      assert.equal(npc.pendingResume, false)
+    }
+  }
+  assert.ok(reached && resumed)
+  const pos = npc.root.position.clone()
+  npc.tick(0, new V())
+  assert.equal(pos.distanceTo(npc.root.position), 0)
   world.free()
 })

@@ -14,10 +14,7 @@ const angle = (x) => Math.atan2(Math.sin(x), Math.cos(x))
 const worldRot = (b) => b.getWorldQuaternion(new Q())
 function aim(b, child, target) {
   const at = pos(b)
-  const q = new Q().setFromUnitVectors(
-    pos(child).sub(at).normalize(),
-    target.clone().sub(at).normalize(),
-  )
+  const q = new Q().setFromUnitVectors(pos(child).sub(at).normalize(), target.clone().sub(at).normalize())
   b.quaternion.copy(worldRot(b.parent).invert().multiply(q).multiply(worldRot(b)))
 }
 // Analytical two-link IK with a pole vector to choose the bend plane.
@@ -85,6 +82,7 @@ export class Person {
     this.root.position.copy(this.home || new V())
     this.root.rotation.set(0, 0, 0)
     this.plants = {}
+    this.lastStep = 0
     this.support = {}
     this.t = 0
     this.nextBlink = 2
@@ -99,7 +97,10 @@ export class Person {
     this.grip?.reset()
     this.contacts?.reset()
     this.riseDelay = 0
+    this.settleTime = 0
+    this.pendingResume = false
     this.velocity = new V()
+    this.gaitVelocity = new V()
     this.goal = new V()
     this.recovery = null
     if (this.body) {
@@ -132,6 +133,7 @@ export class Person {
     if (s.balance < 0.21) {
       this.phase = 'fall'
       this.grip.reset()
+      this.settleTime = 0
       this.body.release(dir, Math.max(1.5, power), hit)
     } else {
       this.phase = 'stumble'
@@ -141,11 +143,13 @@ export class Person {
   }
   interruptRise() {
     this.riseDelay = 2.3
+    this.settleTime = 0
     if (this.phase === 'rise' || this.phase === 'sit') {
       this.body.resumeDynamics()
       this.phase = 'fall'
       this.age = 0
       this.recovery = null
+      this.pendingResume = false
       this.plants = {}
     }
     this.grip.release()
@@ -179,6 +183,7 @@ export class Person {
       this.phase = 'fall'
       this.age = 0
       this.grip.reset()
+      this.settleTime = 0
       if (hit.source) this.body.resumeDynamics()
       else this.body.release(dir, 1.04 + power * 0.54, hit.bone)
     } else {
@@ -186,14 +191,14 @@ export class Person {
       this.age = 0
       this.velocity.addScaledVector(dir.clone().setY(0), 0.24 + 0.32 * power)
       this.lean.copy(dir).multiplyScalar(0.12 + 0.18 * power)
-      if (!hit.source)
-        piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
+      if (!hit.source) piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
     }
     this.face()
     this.onImpact?.(result)
     return result
   }
   tick(dt, player) {
+    if (!Number.isFinite(dt) || dt <= 0) return
     const injury = this.trauma
     injury.tick(dt)
     this.t += dt
@@ -215,36 +220,28 @@ export class Person {
     }
     this.face()
     if (this.phase === 'fall') {
+      // Don't start an animated recovery while the physical torso is still rolling.
+      const settled = [this.body.parts[0], this.body.parts[3]].every(
+        ({ body }) =>
+          new V().copy(body.linvel()).lengthSq() < 0.9 ** 2 &&
+          new V().copy(body.angvel()).lengthSq() < 2.8 ** 2,
+      )
+      this.settleTime = settled ? this.settleTime + dt : 0
       this.body.resist(
         dt,
         injury.sleep > 0 ? 0 : s.strength * 0.22,
         injury.sleep > 0 ? 0 : Math.max(0, 1 - this.age) * 1.6,
       )
       this.grip.step(dt)
-      const pelvis = this.body.parts[0].body
       if (
         !this.health.prone &&
         this.riseDelay === 0 &&
         injury.sleep === 0 &&
         s.consciousness > 0.32 &&
         this.age > 2.1 + (1 - s.consciousness) * 2.5 &&
-        new V().copy(pelvis.linvel()).length() < 0.7
+        this.settleTime >= 0.13
       ) {
-        this.body.read()
-        this.recovery = Object.values(this.b).map((b) => [b, b.quaternion.clone()])
-        this.startHip = pos(this.b.pelvis)
-        r.position.copy(this.startHip)
-        r.position.y = ground(r.position.x, r.position.z)
-        this.plants = {}
-        this.grip.release()
-        injury.down = null
-        this.phase = 'rise'
-        this.age = 0
-        this.velocity.setScalar(0)
-        this.walk = 0
-        this.lean.setScalar(0)
-        this.b.pelvis.position.copy(this.b.pelvis.parent.worldToLocal(this.startHip.clone()))
-        this.body.follow(true)
+        this.beginRecovery()
       } else return
     }
     s.stamina = clamp(s.stamina + dt * (this.walk > 0.5 ? -0.045 : 0.08), 0, 1)
@@ -274,12 +271,31 @@ export class Person {
     goal.multiplyScalar(1 / (1 + 0.14 * (this.health.left + this.health.right)))
     this.velocity.lerp(goal, 1 - Math.exp(-dt * 4.4))
     this.lean.multiplyScalar(Math.exp(-dt * 3.1))
-    r.position.addScaledVector(this.velocity, dt)
+    // The target may lead the physical pelvis a little, but cannot walk away
+    // from a body that has become blocked by a prop or a wall.
+    const previous = r.position.clone()
+    const move = this.velocity.clone().multiplyScalar(dt)
+    const hip = new V().copy(this.body.parts[0].body.translation())
+    const offset = r.position.clone().add(move).sub(hip).setY(0)
+    if (offset.lengthSq() > 0.28 ** 2 && this.phase !== 'rise' && this.phase !== 'sit') {
+      offset.setLength(0.28)
+      r.position.x = hip.x + offset.x
+      r.position.z = hip.z + offset.z
+    } else r.position.add(move)
     r.position.x = clamp(r.position.x, -6.56, 12.55)
     r.position.z = clamp(r.position.z, -6.1, 13)
+    // Stair treads are 0.18m high. A sideways step into the staircase can
+    // change the height map by more than 2m; reject that move, but allow
+    // sliding along the edge and normal ascending/descending steps.
+    const floor = ground(previous.x, previous.z)
+    if (Math.abs(ground(r.position.x, r.position.z) - floor) > 0.25) {
+      if (Math.abs(ground(previous.x, r.position.z) - floor) <= 0.25) r.position.x = previous.x
+      else if (Math.abs(ground(r.position.x, previous.z) - floor) <= 0.25) r.position.z = previous.z
+      else r.position.copy(previous)
+    }
+    this.gaitVelocity.lerp(r.position.clone().sub(previous).setY(0).divideScalar(dt), 1 - Math.exp(-dt * 10))
     r.position.y = damp(r.position.y, ground(r.position.x, r.position.z), 13, dt)
-    this.walk = damp(this.walk, Math.min(1, this.velocity.length() * 1.7), 15, dt)
-    this.stride += dt * (5 + this.velocity.length() * 3)
+    this.walk = damp(this.walk, Math.min(1, this.gaitVelocity.length() * 1.7), 12, dt)
     let guard = d < 0.62 ? 1 : 0
     for (const { body } of this.props) {
       const rel = new V().copy(body.translation()).sub(r.position)
@@ -291,9 +307,41 @@ export class Person {
     if (this.phase === 'stumble' && injury.last && isHead(injury.last.zone) && this.age < 0.45)
       guard = Math.max(guard, 0.6)
     this.guard = damp(this.guard, guard, 11, dt)
+    const recovering = this.phase === 'rise' || this.phase === 'sit'
     this.pose(dt, focus)
-    if (this.phase === 'rise' || this.phase === 'sit') this.body.follow()
-    else this.body.drive(s.strength * (0.68 + 0.32 * s.balance), dt)
+    if (recovering) {
+      this.body.follow()
+      if (this.phase === 'idle') this.pendingResume = true
+    } else this.body.drive(s.strength * (0.68 + 0.32 * s.balance), dt)
+  }
+  beginRecovery() {
+    this.body.read()
+    const hip = this.b.pelvis
+    this.startHip = pos(hip)
+    const startRot = worldRot(hip)
+    // Pick the horizontal heading from the physical pelvis frame. Preserve
+    // the actual world transform when recentering the animation root.
+    const side = new V(1, 0, 0).applyQuaternion(new Q().copy(this.body.parts[0].body.rotation()))
+    const r = this.root
+    if (Math.hypot(side.x, side.z) > 0.32) r.rotation.y = Math.atan2(-side.z, side.x)
+    r.position.copy(this.startHip)
+    r.position.y = ground(r.position.x, r.position.z)
+    r.updateMatrixWorld(true)
+    hip.position.copy(hip.parent.worldToLocal(this.startHip.clone()))
+    hip.quaternion.copy(worldRot(hip.parent).invert().multiply(startRot))
+    this.recovery = Object.values(this.b).map((b) => [b, b.quaternion.clone()])
+    this.plants = {}
+    this.lastStep = 0
+    this.grip.release()
+    this.trauma.down = null
+    this.phase = 'rise'
+    this.age = 0
+    this.velocity.setScalar(0)
+    this.gaitVelocity.setScalar(0)
+    this.walk = 0
+    this.stride = 0
+    this.lean.setScalar(0)
+    this.body.follow(true)
   }
   face() {
     if (this.t > this.nextBlink + 0.2) this.nextBlink = this.t + 2.25 + Math.random() * 3
@@ -302,32 +350,66 @@ export class Person {
       t.sleep > 0
         ? 1
         : clamp(Math.max(1 - Math.abs(this.t - this.nextBlink - 0.09) / 0.115, t.flinch * 1.35), 0.11, 1)
-    const tension =
-      t.sleep > 0 ? 0.06 : Math.min(1, this.state.stress + this.state.pain + t.flinch * 0.52)
+    const tension = t.sleep > 0 ? 0.06 : Math.min(1, this.state.stress + this.state.pain + t.flinch * 0.52)
     this.skin.update(t, blink, tension)
     for (const m of this.morph) if (m.material.name === 'Brows') m.morphTargetInfluences[1] = tension
   }
-  // A planted foot stays in world space until the next swing.
-  footTarget(k, dt, crouch) {
-    const target = this.root.localToWorld(new V(0.157 * k, 0.09, 0.022 + crouch * 0.21 * k))
-    target.y = ground(target.x, target.z) + 0.09
-    if (!this.plants[k] || crouch > 0) {
-      this.plants[k] = { point: target, phase: 1 }
-      return target
-    }
-    const foot = this.plants[k]
-    if (foot.phase === 1 && this.plants[-k]?.phase === 1 && foot.point.distanceTo(target) > 0.088) {
-      foot.start = foot.point.clone()
-      foot.phase = 0
-      foot.dest = target.addScaledVector(this.velocity, 0.29)
-      foot.dest.y = ground(foot.dest.x, foot.dest.z) + 0.09
-    }
-    if (foot.phase < 1) {
-      foot.phase = Math.min(1, foot.phase + dt * (3.25 + this.velocity.length()))
+  // Update the two feet together: at most one foot is swinging. The
+  // planted foot keeps its world-space support, including on stairs.
+  planFeet(dt, crouch) {
+    const speed = this.gaitVelocity.length()
+    const targets = {}
+    for (const k of [1, -1]) {
+      const target = this.root.localToWorld(new V(0.157 * k, 0.09, 0.022 + crouch * 0.21 * k))
+      target.y = ground(target.x, target.z) + 0.09
+      targets[k] = target
+      if (!this.plants[k]) this.plants[k] = { point: target.clone(), phase: 1 }
+      const foot = this.plants[k]
+      if (foot.phase >= 1) continue
+      foot.phase = Math.min(1, foot.phase + dt * (3.4 + speed * 1.35))
       foot.point.lerpVectors(foot.start, foot.dest, smoothstep(foot.phase, 0, 1))
-      foot.point.y += Math.sin(Math.PI * foot.phase) * 0.076
+      const lift = Math.sin(Math.PI * foot.phase) * foot.lift
+      // Never interpolate a foot through a higher stair tread.
+      foot.point.y = Math.max(foot.point.y, ground(foot.point.x, foot.point.z) + 0.09) + lift
+      if (foot.phase === 1) foot.point.copy(foot.dest)
     }
-    return foot.point
+    const ready = this.plants[1].phase === 1 && this.plants[-1].phase === 1
+    if (ready) {
+      const scores = [1, -1]
+        .map((k) => {
+          const old = this.plants[k].point
+          const target = targets[k]
+          if (Math.abs(ground(target.x, target.z) - ground(old.x, old.z)) > 0.25) target.copy(old)
+          const distance = old.distanceTo(target)
+          // Alternate between equally suitable feet; if only one is stretched
+          // during a turn, let it step rather than forcing an alternating shuffle.
+          return {
+            k,
+            distance,
+            score: distance + (this.lastStep === k ? 0 : 0.025),
+          }
+        })
+        .sort((a, b) => b.score - a.score)
+      const next = scores.find(({ distance }) => distance > (crouch > 0 ? 0.075 : 0.088 + 0.025 * speed))
+      if (next) {
+        const { k } = next
+        const foot = this.plants[k]
+        foot.start = foot.point.clone()
+        foot.phase = 0
+        foot.dest = targets[k].clone().addScaledVector(this.gaitVelocity, 0.18)
+        if (Math.abs(ground(foot.dest.x, foot.dest.z) - ground(foot.start.x, foot.start.z)) > 0.25)
+          foot.dest.copy(targets[k])
+        foot.dest.y = ground(foot.dest.x, foot.dest.z) + 0.09
+        foot.lift = 0.065 + Math.min(0.055, speed * 0.04) + Math.abs(foot.dest.y - foot.start.y) * 0.3
+        this.lastStep = k
+      }
+    }
+    const swinging = [1, -1].find((k) => this.plants[k].phase < 1)
+    if (swinging !== undefined)
+      this.stride = (swinging === 1 ? 0 : Math.PI) + this.plants[swinging].phase * Math.PI
+  }
+  footTarget(k) {
+    return this.plants[k].point
   }
   // Seek the nearest reachable point on a wall or a heavy prop.
   brace(k, a, dt) {
@@ -388,11 +470,7 @@ export class Person {
     b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036, limp)
     b.spine_01.rotation.set(lean.z * 0.6, 0.02, -lean.x * 0.6)
     b.spine_02.rotation.set(-0.04 + lean.z * 0.4 + crouch * 0.6, this.look * 0.2, -lean.x * 0.4)
-    b.spine_03.rotation.set(
-      0.01 - 0.014 * breath,
-      Math.sin(t * 0.84) * 0.031 + this.look * 0.13,
-      sway * 0.7,
-    )
+    b.spine_03.rotation.set(0.01 - 0.014 * breath, Math.sin(t * 0.84) * 0.031 + this.look * 0.13, sway * 0.7)
     b.spine_03.scale.set(1 + 0.004 * breath, 1 + 0.006 * breath, 1 + 0.011 * breath)
     b.neck_01.rotation.set(0.036, this.look * 0.19, -0.02)
     const pitch = Math.atan2(
@@ -414,6 +492,7 @@ export class Person {
         if (zone === 'neck') b.neck_01.rotation.x += 0.26 * trauma.flinch
       } else b.spine_02.rotation.x += 0.19 * trauma.flinch
     }
+    if (!sitting) this.planFeet(dt, rise ? crouch : 0)
     for (const [side, k] of [
       ['l', 1],
       ['r', -1],
@@ -430,9 +509,7 @@ export class Person {
         foot = f('foot')
       thigh.rotation.set(0, 0, 0)
       calf.rotation.set(0, 0, 0)
-      const target = sitting
-        ? r.localToWorld(new V(0.18 * k, 0.1, 0.69))
-        : this.footTarget(k, dt, rise ? crouch : 0)
+      const target = sitting ? r.localToWorld(new V(0.18 * k, 0.1, 0.69)) : this.footTarget(k)
       reach(thigh, calf, foot, target, new V(k * 0.12, 0, 1).applyAxisAngle(Y, r.rotation.y))
       foot.quaternion
         .copy(worldRot(calf).invert().multiply(r.quaternion))
@@ -485,7 +562,16 @@ export class Person {
     }
     if (this.phase === 'rise') {
       const mix = smoothstep(u, 0, 0.55)
-      for (const [bone, q] of this.recovery) bone.quaternion.slerp(q, 1 - mix)
+      const liveMix = smoothstep(u, 0.42, 0.65)
+      for (const entry of this.recovery) {
+        const [bone, q] = entry
+        const live = bone.quaternion.clone()
+        // Hold the first crouch target through the early get-up. Blending
+        // directly to a freshly solved IK quaternion can flip slerp's shortest
+        // arc at 180 degrees and make a hand jump between frames.
+        entry[2] ??= live.clone()
+        bone.quaternion.copy(q).slerp(entry[2], mix).slerp(live, liveMix)
+      }
       b.pelvis.position.lerp(b.pelvis.parent.worldToLocal(this.startHip.clone()), 1 - mix)
       if (u === 1) {
         this.phase = sitting ? 'sit' : 'idle'
@@ -496,6 +582,10 @@ export class Person {
     this.root.updateMatrixWorld(true)
   }
   sync() {
+    if (this.pendingResume) {
+      this.body.resumeDynamics()
+      this.pendingResume = false
+    }
     this.body.constrainNeck()
     if (this.phase !== 'rise' && this.phase !== 'sit') this.body.read()
     this.root.updateMatrixWorld(true)
