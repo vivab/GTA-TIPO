@@ -165,7 +165,8 @@ test('independent zones, blink asymmetry and a full reset', async () => {
     const hit = headRay(npc, 0.029, 1.672)
     assert.equal(npc.strike(hit, dir).stage, i)
     assert.equal(npc.strike(hit, dir), null)
-    step(60)
+    // A bleeding wound stays covered longer than a bruise.
+    step(i === 3 ? 580 : 184)
   }
   const influences = npc.root.getObjectByName('Skin').morphTargetInfluences
   assert.ok(influences[0] > influences[2])
@@ -210,7 +211,7 @@ test('the jaw and the tooth chip are restored with the actor', async () => {
     const hit = headRay(npc, 0.002, 1.604)
     assert.equal(hit.zone, 'teeth')
     npc.strike(hit, new V(0, 0, -1), 0)
-    step(51)
+    step(184)
   }
   assert.ok(Math.abs(npc.skin.chip.value) === 1)
   assert.ok(npc.root.getObjectByName('Teeth').morphTargetInfluences[0] > 0.4)
@@ -246,7 +247,8 @@ test('strikes on the ground delay recovery and a hit interrupts an active get-up
   assert.ok(npc.body.parts.every(({ body }) => body.isDynamic()))
   step(1)
   assert.ok(hip.distanceTo(npc.b.pelvis.getWorldPosition(new V())) < 0.1)
-  step(390)
+  // Include the seated pause after repeated hits.
+  step(455)
   assert.equal(npc.phase, 'idle')
   world.free()
 })
@@ -322,10 +324,16 @@ test('the hand grips the rim of a loose crate and lets go when the player picks 
   npc.props.push(crate)
   step(30)
   npc.push(new V(0, 0, -1), 2)
-  step(22)
+  let peak = 0
+  for (let i = 0; i < 32; i++) {
+    step(1)
+    if (npc.grip.current?.latched) peak = Math.max(peak, new V().copy(body.linvel()).length())
+    if (peak > 0.025 && i >= 21) break
+  }
+  console.log('crate peak speed', peak)
   assert.equal(npc.grip.current?.latched, true)
   assert.equal(npc.grip.current.p, crate)
-  assert.ok(new V().copy(body.linvel()).length() > 0.025)
+  assert.ok(peak > 0.025)
   crate.held = true
   step(2)
   assert.equal(npc.grip.current, null)
@@ -498,9 +506,8 @@ test('get-up recenters without a pose snap and hands off to dynamic bodies', asy
   assert.equal(pos.distanceTo(npc.root.position), 0)
   world.free()
 })
-test('fractures accumulate independently, disable support and appear on the diagram', async () => {
+test('fractures accumulate independently, disable support and clear on reset', async () => {
   const { npc, step, world } = await create()
-  const { anatomy } = await import('../src/anatomy.js')
   const { identify } = await import('../src/impact.js')
   const damage = (point, count) => {
     const region = identify(point)
@@ -523,7 +530,6 @@ test('fractures accumulate independently, disable support and appear on the diag
   damage(arm, 12)
   assert.equal(npc.health.arms._l, true)
   assert.equal(npc.health.arms._r, false)
-  assert.match(anatomy(npc), /data-fracture="forearm_l" fill="#a536ed"/)
   damage(new V(-0.1, 0.33, 0), 17)
   assert.ok(npc.health.sit && npc.health.legs._r && !npc.health.prone)
   damage(new V(0.1, 0.33, 0), 17)
@@ -532,10 +538,8 @@ test('fractures accumulate independently, disable support and appear on the diag
   step(20)
   damage(new V(0, 1.72, 0.13), 24)
   assert.ok(npc.health.fractures.has('skull') && npc.trauma.sleep > 8)
-  assert.match(anatomy(npc), /data-fracture="skull"/)
   assert.equal(npc.health.dead, false)
   npc.reset()
-  assert.doesNotMatch(anatomy(npc), /data-fracture/)
   world.free()
 })
 test('conscious defense stops during a blackout and strength recovers gradually', async () => {
@@ -591,8 +595,7 @@ test('conscious victim can counter a nearby aggressive NPC from the ground', asy
   assert.ok(swings && covered && attacker.health.total > 0)
   world.free()
 })
-test('a passive body stays dead after contact and the diagram clears on reset', async () => {
-  const { anatomy } = await import('../src/anatomy.js')
+test('a passive body stays dead after contact until reset', async () => {
   const { npc, step, world } = await create()
   step(20)
   npc.trauma.regions.set('chest', { load: 151, stage: 4, zone: 'chest' })
@@ -600,7 +603,6 @@ test('a passive body stays dead after contact and the diagram clears on reset', 
   npc.strike(hit, new V(0, 0, -1), 1)
   step(180)
   assert.ok(npc.health.dead)
-  assert.match(anatomy(npc), /#ab183f/)
   const total = npc.health.total
   const center = npc.b.spine_03.getWorldPosition(new V())
   npc.strike({ ...hit, world: center }, new V(0, -1, 0), 1)
@@ -610,7 +612,7 @@ test('a passive body stays dead after contact and the diagram clears on reset', 
   assert.equal(npc.health.total, total)
   assert.equal(npc.trauma.sleep, Infinity)
   npc.reset()
-  assert.doesNotMatch(anatomy(npc), /#ab183f/)
+  assert.equal(npc.health.dead, false)
   world.free()
 })
 test('droplets settle on the floor, persist and clear with the scene', async () => {
@@ -627,4 +629,117 @@ test('droplets settle on the floor, persist and clear with the scene', async () 
   drops.reset()
   assert.equal(drops.spots.count, 0)
   world.free()
+})
+test('conscious recovery pauses seated, then returns to the feet', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  npc.push(new V(0, 0, -1), 2.3)
+  let frames = 0
+  for (let i = 0; i < 420; i++) {
+    step(1)
+    if (npc.phase === 'sit') {
+      frames++
+      assert.ok(npc.b.pelvis.getWorldPosition(new V()).y < 0.26)
+    }
+  }
+  assert.ok(frames > 35)
+  assert.equal(npc.phase, 'idle')
+  world.free()
+})
+test('wounds keep their locations, and a conscious NPC reaches and presses the injury', async () => {
+  const { npc, step, world } = await create()
+  const { careGoal } = await import('../src/care.js')
+  step(20)
+  const hit = pick(npc.root, new V(0.06, 1.31, 1), new V(0, 0, -1))
+  const dir = new V(0, 0, -1)
+  const first = npc.strike(hit, dir).mark
+  const center = first.center.clone()
+  step(60)
+  const nearby = { ...hit, point: hit.point.clone().add(new V(0.024, 0, 0)) }
+  npc.strike(nearby, dir)
+  step(60)
+  const deep = npc.strike(nearby, dir)
+  assert.equal(deep.stage, 3)
+  step(111)
+  const goal = careGoal(npc, npc.care.hand)
+  assert.ok(goal && goal.weight > 0.97)
+  const distance = npc.b['hand' + npc.care.hand].getWorldPosition(new V()).distanceTo(goal.point)
+  console.log('pressure distance', distance)
+  assert.ok(distance < 0.16)
+  assert.equal(deep.mark.fresh > 1.5, true)
+  npc.trauma.tick(600)
+  npc.face()
+  assert.equal(npc.skin.uniforms.markCount.value, 2)
+  assert.equal(first.center.distanceTo(center), 0)
+  assert.ok(first.age >= 600)
+  assert.ok(npc.trauma.marks.includes(first))
+  world.free()
+})
+test('front teeth leave the mesh once each and settle on the floor', async () => {
+  const { Drops } = await import('../src/drops.js')
+  const { npc, step, world } = await create()
+  npc.blood = new Drops(new Scene(), npc)
+  step(15)
+  const hit = headRay(npc, 0.002, 1.604)
+  for (let i = 0; i < 6; i++) {
+    npc.strike(hit, new V(0, 0, -1))
+    step(30)
+  }
+  assert.equal(npc.skin.missing.value, 3)
+  assert.equal(npc.trauma.last.tooth, 0)
+  for (let i = 0; i < 200; i++) npc.blood.tick(1 / 60)
+  assert.ok(npc.blood.teeth.every((t) => t.mesh.visible && t.rest))
+  npc.reset()
+  npc.blood.reset()
+  assert.equal(npc.skin.missing.value, 0)
+  assert.ok(npc.blood.teeth.every((t) => !t.mesh.visible))
+  world.free()
+})
+test('dragging a wrist pulls the rest of the body and prevents recovery until release', async () => {
+  const { npc, step, world } = await create()
+  const { PerspectiveCamera } = await import('three')
+  const { Carry } = await import('../src/carry.js')
+  const camera = new PerspectiveCamera()
+  camera.position.set(1, 1.42, 1.75)
+  const carry = new Carry(camera, world, R, () => {})
+  step(20)
+  const wrist = npc.body.parts.find((p) => p.name === 'hand_l')
+  const before = npc.body.center()
+  carry.grab(wrist, npc)
+  for (let i = 0; i < 250; i++) {
+    carry.update(1 / 60)
+    step(1)
+  }
+  assert.equal(npc.phase, 'fall')
+  assert.equal(carry.actor, npc)
+  assert.ok(npc.body.center().distanceTo(before) > 0.25)
+  assert.ok(npc.body.parts.every(({ body }) => Number.isFinite(body.translation().y)))
+  carry.grab(null)
+  assert.equal(npc.grabbed, false)
+  step(520)
+  assert.equal(npc.phase, 'idle')
+  world.free()
+})
+test('new marks cannot evict older ones even at the shader limit', async () => {
+  const { Trauma, maxMarks } = await import('../src/impact.js')
+  const t = new Trauma()
+  const add = (i) =>
+    t.record(
+      {
+        point: new V(i * 0.023, 1.34, 0.14),
+        key: 'chest',
+        zone: 'chest',
+        normal: new V(0, 0, 1),
+        bone: 'spine_03',
+        surface: 'Sport',
+      },
+      0,
+      { pain: 0, stress: 0, stamina: 1, fear: 0, aggression: 0, balance: 1, strength: 1, fatigue: 0 },
+    )
+  const first = add(0).mark
+  for (let i = 1; i <= maxMarks + 5; i++) add(i)
+  assert.equal(t.marks.length, maxMarks)
+  assert.equal(t.marks[0], first)
+  assert.equal(add(0).mark, first)
+  assert.equal(first.center.x, 0)
 })

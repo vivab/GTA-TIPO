@@ -9,8 +9,8 @@
     <meta name="theme-color" content="#262827" />
     <title>Kinetic — Лаборатория движения</title>
     <link rel="icon" href="data:," />
-    <script type="module" crossorigin src="./assets/index-CvMRKA9S.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-rT10SBQ-.css">
+    <script type="module" crossorigin src="./assets/index-ByVLv8sJ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BVMBxrJ7.css">
   </head>
   <body>
     <canvas id="view"></canvas>
@@ -30,19 +30,13 @@
       </div>
       <div id="actions"></div>
       <button id="spawn">＋ NPC</button>
-      <button id="inspect" hidden>Состояние</button>
-      <div id="status"></div>
       <div id="result" aria-live="polite"></div>
       <div id="condition"></div>
     </div>
-    <dialog id="health" aria-label="Состояние">
-      <button aria-label="Закрыть" onclick="this.closest('dialog').close()">×</button>
-      <div id="chart"></div>
-    </dialog>
     <dialog id="modes">
       <header>Генератор NPC<button onclick="this.closest('dialog').close()">×</button></header>
       <p>
-        Выберите персонажа и коснитесь свободного участка пола. В комнате помещаются четыре NPC. Агрессор
+        Выберите персонажа и коснитесь пола или ступеньки. В комнате помещаются четыре NPC. Агрессор
         преследует мирных NPC и игнорирует игрока.
       </p>
       <button id="peace">Обычный</button><button id="enemy">Агрессор</button
@@ -58,13 +52,12 @@
         </select></label
       >
       <label>Камера<input type="range" min="0.4" max="2" step=".1" value="1" id="sense" /></label>
-      <label>Состояние NPC<input type="checkbox" id="stats" /></label>
       <ul id="history" aria-label="Последние попадания"></ul>
       <p>Левый стик или WASD — движение. Проведите по экрану, чтобы осмотреться.</p>
       <p>
-        Ладонь (F) — толчок. Удерживайте для сильного толчка. Рамка с кубом (E) — взять или отпустить
-        ящик, мяч или стержень. С предметом в руках нажмите кулак для удара или ладонь для броска.
-        Касание (Q) — окликнуть человека или коснуться предмета.
+        Ладонь (F) — толчок. Удерживайте для сильного толчка. Рамка с кубом (E) — взять или отпустить NPC
+        за выбранную часть тела, ящик, мяч или стержень. С предметом в руках нажмите кулак для удара или
+        ладонь для броска. Касание (Q) — окликнуть человека или коснуться предмета.
       </p>
       <p>
         Кулак (H) — удар. Удерживайте 0,6 с для сильного удара. Вблизи можно коснуться конкретного места

@@ -37,8 +37,7 @@ button,
 #brand,
 #stick,
 #knob,
-#hint,
-#status {
+#hint {
   border: 1px solid #ffffff59;
   background: var(--glass);
   box-shadow:
@@ -167,17 +166,7 @@ button:active {
   font-size: 12px;
   white-space: nowrap;
 }
-#status {
-  position: absolute;
-  left: var(--left);
-  top: calc(var(--top) + 60px);
-  padding: 12px;
-  white-space: pre;
-  font: 12px/1.45 monospace;
-  border-radius: 10px;
-}
-#hint:empty,
-#status:empty {
+#hint:empty {
   display: none;
 }
 #move,
@@ -361,9 +350,6 @@ input {
   #brand {
     gap: 0.52em;
   }
-  #status {
-    font-size: 10px;
-  }
 }
 #actions #strike {
   right: 0.04em;
@@ -494,7 +480,6 @@ input {
 #history li:first-child {
   color: #ffcb60;
 }
-#inspect,
 #spawn,
 #modes button {
   width: auto;
@@ -505,46 +490,10 @@ input {
   font-weight: bold;
   background: #182125de;
 }
-#inspect,
 #spawn {
   position: absolute;
   right: var(--right);
   top: calc(var(--top) + 52px);
-}
-#inspect {
-  top: calc(var(--top) + 93px);
-  color: #ffcd62;
-}
-#inspect[hidden] {
-  display: none;
-}
-#health {
-  width: min(94vw, 63dvh);
-  max-height: 96dvh;
-  padding: 0;
-  background: #000;
-  border-color: #303741;
-  border-radius: 14px;
-  overflow: hidden;
-}
-#health button {
-  z-index: 2;
-  color: #c4c7cd;
-  background: #14151b;
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 34px;
-  height: 34px;
-  font-size: 23px;
-}
-#chart svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 2/3;
-  cursor: zoom-in;
-  transition: transform 0.19s ease;
 }
 #modes button {
   display: inline-flex;

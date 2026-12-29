@@ -8,15 +8,33 @@ export class Carry {
     Object.assign(this, { camera, world, R, message })
     this.held = null
   }
-  grab(prop) {
+  grab(prop, actor) {
     if (this.held) {
+      if (this.actor) {
+        this.actor.grabbed = false
+        this.actor.riseDelay = Math.max(this.actor.riseDelay, 0.65)
+        this.actor = null
+      }
       this.held.held = false
       this.held.swing = 0
       this.held = null
       return
     }
+    if (actor) {
+      actor.interruptRise()
+      actor.body.resumeDynamics()
+      actor.phase = 'fall'
+      actor.age = 0
+      actor.grabbed = true
+      actor.state.balance = 0
+      this.actor = actor
+      this.held = prop
+      this.timer = 0
+      this.message('Захват NPC · ещё раз, чтобы отпустить')
+      return
+    }
     if (!prop?.size) {
-      this.message('Наведите прицел на предмет')
+      this.message('Наведите прицел на предмет или NPC')
       return
     }
     this.held = prop
@@ -56,6 +74,21 @@ export class Carry {
     const p = this.held
     if (!p) return
     this.timer = Math.max(0, this.timer - dt)
+    if (this.actor) {
+      // A force-limited spring lets the rest of the ragdoll trail the held joint.
+      const offset = new V(-0.14, -0.12, -1.03)
+        .applyQuaternion(this.camera.quaternion)
+        .add(this.camera.position)
+        .sub(p.body.worldCom())
+      const force = offset
+        .multiplyScalar(1180)
+        .addScaledVector(p.body.linvel(), -Math.min(145, p.body.mass() * 32))
+      p.body.applyImpulse(
+        force.clampLength(0, Math.min(920, 310 + p.body.mass() * 96)).multiplyScalar(dt),
+        true,
+      )
+      return
+    }
     if (p.swing > 0) {
       p.swing = Math.max(0, p.swing - dt)
       return

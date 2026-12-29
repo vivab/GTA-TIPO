@@ -70,14 +70,20 @@ for(int i=0;i<markCount;i++){
   if(depth>1.8||dot(q,q)>15.)continue;
   float edge=smoothstep(.02,.23,age+.08)*(1.-smoothstep(.63,1.74,depth));
   float blotch=texture2D(skinNoise,faceCoord*.38).r-.5;
-  float dist=length(q*vec2(.88,1.09))+.14*(medium.x-.5)+.26*blotch;
+  float variant=meta.y;
+  vec2 axis=vec2(cos(variant*1.7),sin(variant*1.7));
+  vec2 local=vec2(dot(q,axis),dot(q,vec2(-axis.y,axis.x)));
+  float dist=length(local*vec2(.86,1.19+.44*variant))+.21*(medium.x-.5)+.34*blotch;
   float bruise=(1.-smoothstep(.09,1.2,dist))*edge;
-  vec3 tint=mix(vec3(.35,.07,.095),vec3(.112,.032,.069),smoothstep(.0,1.8,age)*.86);
+  vec3 tint=mix(vec3(.35,.07,.095),vec3(.112+.06*variant,.032,.069-.028*variant),smoothstep(.0,1.8,age)*.86);
   diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.83,.45,.37),bruise);
   diffuseColor.rgb=mix(diffuseColor.rgb,tint,bruise*(.58+.14*medium.g));
   if(stage<1.5)continue;
-  float line=q.y+meta.y*q.x+.105*blotch+.058*(fine.x-.5)+.028*sin(q.x*19.);
-  float scratch=(1.-smoothstep(.14,.68,dist))*smoothstep(.47,.87,fine.g+.25*medium.r);
+  float line=local.y+.125*blotch+.058*(fine.x-.5)+.049*sin(local.x*(14.+variant*9.));
+  if(variant<-.3)line+=.22*abs(local.x);
+  if(variant>.32)line=min(abs(line),abs(line-.19-.16*local.x));
+  float streak=sin(56.*local.y+4.*blotch);
+  float scratch=(1.-smoothstep(.14,.78,dist))*smoothstep(.47,.87,fine.g+.25*medium.r+.19*streak);
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.37,.036,.022),edge*scratch*.82);
   if(stage<2.5)continue;
   #ifdef FABRIC
@@ -96,11 +102,11 @@ for(int i=0;i<markCount;i++){
   skinWet=max(skinWet,wetCore*.27*(1.-smoothstep(3.,16.,age)));
   #else
   float cutWidth=stage>3.5?.104:.061;
-  float cut=(meta.z<0.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.18,stage>3.5?.78:.49,abs(q.x)));
+  float cut=(meta.z<0.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.18,stage>3.5?.78:.49,abs(local.x)));
   float time=abs(meta.z);
   vec2 downFlow=vec2(sin(meta.w),-cos(meta.w));
   vec2 flow=vec2(dot(q,vec2(-downFlow.y,downFlow.x)),dot(q,downFlow));
-  float tail=smoothstep(.0,2.9,time)*(stage>3.5?2.45:1.55);
+  float tail=smoothstep(.0,2.9,time)*(stage>3.5?2.45:1.55)*(1.+variant*.28);
   float wav=.073*sin(flow.y*3.3+meta.y*3.)+.09*blotch+.032*(fine.x-.5);
   float stream=abs(flow.x-.055-wav-.045*flow.y);
   float width=(stage>3.5?.099:.075)*(.95-.115*flow.y+.26*medium.r);
@@ -109,17 +115,17 @@ for(int i=0;i<markCount;i++){
   float fork=abs(flow.x+.25+wav*.62+.07*flow.y);
   float second=(1.-smoothstep(.018,.075,fork))*smoothstep(-.07,.15,flow.y)*(1.-smoothstep(tail*.54,tail*.58+.04,flow.y));
   float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
-  float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*.49,0.,1.)*edge;
+  float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*(.38+.35*variant),0.,1.)*edge;
   vec3 red=mix(vec3(.235,.003,.006),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
   skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
   #endif
   #ifdef FABRIC
   if(stage>3.5 && edge>.4){
-    float slit=abs(line+.04*sin(q.x*51.));
-    float seam=(1.-smoothstep(.055,.108,slit))*(1.-smoothstep(.38,.72,abs(q.x)));
+    float slit=abs(line+.04*sin(local.x*51.));
+    float seam=(1.-smoothstep(.055,.108,slit))*(1.-smoothstep(.38,.72,abs(local.x)));
     diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.034,.009,.006)+vec3(.32,.08,.05)*fine.x,seam);
-    diffuseColor.rgb+=vec3(.14)*step(.81,fine.r)*smoothstep(.08,.11,slit)*(1.-smoothstep(.11,.18,slit))*(1.-smoothstep(.37,.74,abs(q.x)));
+    diffuseColor.rgb+=vec3(.14)*step(.81,fine.r)*smoothstep(.08,.11,slit)*(1.-smoothstep(.11,.18,slit))*(1.-smoothstep(.37,.74,abs(local.x)));
   }
   #endif
 }`
@@ -136,6 +142,7 @@ export class Skin {
       skinNoise: { value: noise() },
     }
     this.chip = { value: 0 }
+    this.missing = { value: 0 }
     model.traverse((o) => {
       if (!o.isSkinnedMesh) return
       const mat = o.material
@@ -167,15 +174,18 @@ export class Skin {
           )
         if (mat.name === 'Teeth') {
           shader.uniforms.chip = this.chip
+          shader.uniforms.missing = this.missing
           shader.fragmentShader =
             vary +
-            'uniform float chip;\n' +
+            'uniform float chip, missing;\n' +
             shader.fragmentShader.replace(
               '#include <color_fragment>',
               `
             #include <color_fragment>
             diffuseColor.rgb*=vec3(.39,.35,.3);
             float tx=restPoint.x*chip;
+            bool lost=restPoint.x<0.?mod(missing,2.)>.5:missing>=2.;
+            if(lost && abs(restPoint.x)<.0084 && restPoint.z>.144 && restPoint.y>=1.602 && restPoint.y<1.617)discard;
             if(chip!=0. && tx>.0001 && tx<.008 && restPoint.z>.147 && restPoint.y>=1.602 && restPoint.y<1.609-.50*tx)discard;`,
             )
           return
@@ -224,19 +234,22 @@ export class Skin {
   update(trauma, blink, tension) {
     const u = this.uniforms
     u.markCount.value = trauma.marks.length
-    trauma.marks.forEach(({ center: p, width, stage, normal, age, zone, flowAge, flowAngle }, i) => {
-      const n = normal
-      u.marks.value[i].set(p.x, p.y, p.z, width)
-      u.woundFrame.value[i].set(n.x, n.y, n.z, stage)
-      u.woundData.value[i].set(
-        age,
-        (p.x > 0 ? 1 : -1) * (0.18 + 0.19 * Math.abs(Math.sin(p.y * 392))),
-        (zone === 'nose' ? -1 : 1) * (flowAge + 0.001),
-        flowAngle || 0,
-      )
-    })
+    trauma.marks.forEach(
+      ({ center: p, width, stage, normal, age, zone, variant, flowAge, flowAngle }, i) => {
+        const n = normal
+        u.marks.value[i].set(p.x, p.y, p.z, width)
+        u.woundFrame.value[i].set(n.x, n.y, n.z, stage)
+        u.woundData.value[i].set(
+          age,
+          variant,
+          (zone === 'nose' ? -1 : 1) * (flowAge + 0.001),
+          flowAngle || 0,
+        )
+      },
+    )
     const mouth = Math.max(trauma.level('teeth'), trauma.level('lips'), trauma.level('jaw'))
     this.chip.value = trauma.chip
+    this.missing.value = trauma.missing
     for (const mesh of this.shapes) {
       const f = mesh.morphTargetInfluences
       if (f.length >= 3) {

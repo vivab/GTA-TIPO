@@ -115,14 +115,25 @@ export class Body {
       body.setAngvel(new V(), true)
     }
   }
-  release(dir, power, hit) {
-    for (const { body, name } of this.parts) {
-      body.setBodyType(this.R.RigidBodyType.Dynamic, true)
-      body.setLinvel(dir.clone().multiplyScalar(power * (name.startsWith('foot') ? 0.24 : 1)), true)
-      body.setAngvel(new V(), true)
+  release(dir, power, hit, point) {
+    const part = this.parts.find((p) => p.name === hit) || this.parts[3]
+    this.resumeDynamics()
+    const axis = dir.clone()
+    axis.y = clamp(axis.y, -0.55, 0.14)
+    // Keep the incoming gait and let the feet lag behind the torso.
+    const hip = this.parts[0].body.worldCom()
+    for (const { body } of this.parts) {
+      const h = clamp(body.worldCom().y - hip.y + 0.92, 0, 1.65)
+      const v = vec(body.linvel()).clampLength(0, 1.85).multiplyScalar(0.69)
+      v.addScaledVector(axis, power * (0.12 + 0.55 * h))
+      v.y -= 0.15 * Math.min(h, 1)
+      body.setLinvel(v, true)
+      body.setAngvel(vec(body.angvel()).clampLength(0, 5), true)
     }
-    const p = this.parts.find((p) => p.name === hit) || this.parts[3]
-    p.body.applyImpulse(dir.clone().multiplyScalar(power * 13), true)
+    const contact = vec(part.body.worldCom())
+    if (point) contact.lerp(point, 0.62)
+    const impulse = power * Math.min(12, 3 + part.mass * 1.1)
+    part.body.applyImpulseAtPoint(axis.multiplyScalar(impulse), contact, true)
   }
   // Soft angular stops and damped muscle torque on multi-axis joints.
   resist(dt, strength, brace) {

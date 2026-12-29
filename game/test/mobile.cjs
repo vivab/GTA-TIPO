@@ -148,7 +148,21 @@ const assert = require('node:assert')
     await step(15)
     assert.equal(await p.locator('#history li').count(), previous + 1)
     assert(await p.evaluate(() => lab.npc.phase === 'fall' && lab.npc.riseDelay > 2))
-    await step(640)
+    // The guard can spread damage over several zones. Aim back at the
+    // exposed face after the blackout before checking the floor decals.
+    for (let i = 0; i < 4; i++) {
+      if (await p.evaluate(() => lab.blood.spots.count > 0)) break
+      await p.evaluate(() => {
+        const n = lab.npc
+        const local = lab.camera.position.clone().set(0, 0.01, 1.08)
+        const view = n.b.head.localToWorld(local)
+        lab.camera.position.copy(view)
+      })
+      await step(3)
+      await tap('strike')
+      await step(24)
+    }
+    await step(680)
     assert(await p.evaluate(() => lab.blood.spots.count > 0 && lab.blood.spots.count <= 1024))
     assert.equal(await p.evaluate(() => lab.npc.phase), 'idle')
     await tap('reset')
@@ -193,16 +207,16 @@ const assert = require('node:assert')
       lab.camera.lookAt(0, 1.25, 0)
     })
     await step(20)
-    await tap('inspect')
-    assert.equal((await p.locator('#chart').textContent()).trim(), '')
-    assert((await p.locator('#chart svg path').count()) > 20)
-    const diagram = await p.locator('#chart svg').boundingBox()
-    for (const zoomed of [true, false]) {
-      await p.touchscreen.tap(diagram.x + diagram.width / 2, diagram.y + diagram.height * 0.3)
-      assert.equal(await p.locator('#chart svg').evaluate((s) => !!s.style.transform), zoomed)
-    }
-    await p.locator('#health button').tap()
-    assert(!(await p.locator('#health').isVisible()))
+    assert.equal(await p.locator('#health,#inspect,#stats').count(), 0)
+    await tap('grab')
+    await step(45)
+    assert(
+      await p.evaluate(() => lab.carry.actor === lab.npc && lab.npc.phase === 'fall' && lab.npc.grabbed),
+    )
+    await tap('grab')
+    assert(await p.evaluate(() => !lab.npc.grabbed && !lab.carry.held))
+    await tap('reset')
+    await step(15)
     await tap('spawn')
     await tap('enemy')
     await p.evaluate(() => lab.camera.lookAt(2, 0, 1))
@@ -217,6 +231,24 @@ const assert = require('node:assert')
           lab.actors[1].health.total === 0,
       ),
     )
+    await p.evaluate(() => {
+      lab.camera.position.set(4.1, 1.47, 1)
+      lab.camera.lookAt(4.1, 0.85, -2.14)
+    })
+    await tap('spawn')
+    await tap('peace')
+    await p.touchscreen.tap(422, 195)
+    await step(25)
+    assert(await p.evaluate(() => lab.actors[2].home.y > 0.5 && lab.actors[2].root.position.y > 0.5))
+    await p.evaluate(() => {
+      lab.camera.position.set(-5.4, 1.47, -4)
+      lab.camera.lookAt(-5.4, 0, 13.43)
+    })
+    await tap('spawn')
+    await tap('peace')
+    await p.touchscreen.tap(422, 195)
+    await step(12)
+    assert(await p.evaluate(() => lab.actors.length === 4 && lab.actors[3].home.z > 12))
     assert.deepEqual(errors, [])
     console.log('PASS mobile controls and camera, no runtime errors')
   } finally {

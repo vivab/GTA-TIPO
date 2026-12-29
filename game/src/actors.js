@@ -1,8 +1,6 @@
 import * as T from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { pick } from './impact.js'
-import { anatomy } from './anatomy.js'
-import { $ } from './input.js'
 const V = T.Vector3
 export function copyRig(model, hostile) {
   const rig = clone(model)
@@ -19,8 +17,7 @@ export function fight(a, actors, dt) {
   if (!a.hostile) return
   a.enemy = a.attackPoint = null
   a.bend = 0
-  a.attackSide = a.health.arms._r ? '_l' : '_r'
-  if (a.phase !== 'idle' || a.health.arms[a.attackSide]) {
+  if (a.phase !== 'idle' || (a.health.arms._l && a.health.arms._r)) {
     a.swingTime = 0
     return
   }
@@ -40,22 +37,32 @@ export function fight(a, actors, dt) {
     a.swingTime = 0
     return
   }
-  a.bend = Math.max(0, 1 - a.enemy.y) * Math.max(0, 2 - nearest)
-  if (nearest > 0.99) {
+  const low = a.enemy.y - a.root.position.y < 0.76
+  a.bend = Math.max(0, 1 - (a.enemy.y - a.root.position.y)) * Math.max(0, 2 - nearest)
+  const facing = a.enemy.clone().sub(a.root.position).setY(0).normalize()
+  if (nearest > 1.04 || facing.dot(a.root.getWorldDirection(new V())) < 0.53) {
     a.swingTime = 0
     return
   }
   if (a.cool <= 0) {
-    a.cool = 1.04
-    a.swingTime = 0.52
+    const sequence = a.combo++ % 4
+    a.attackSide = sequence % 2 ? '_r' : '_l'
+    if (a.health.arms[a.attackSide]) a.attackSide = sequence % 2 ? '_l' : '_r'
+    a.swingLength = [0.4, 0.51, 0.46, 0.58][sequence]
+    a.cool = [0.57, 1.04, 0.67, 1.34][sequence] + 0.32 * a.state.fatigue
+    a.aimBone = low ? 'spine_03' : ['spine_03', 'head', 'spine_02', 'head'][sequence]
+    a.swingTime = a.swingLength
   }
   if (a.swingTime <= 0) return
-  a.attackPoint = a.enemy
-  a.swingTime -= dt
-  if (a.swingTime > 0.26 || a.swingTime + dt <= 0.26) return
+  const aim = target.b[a.aimBone].getWorldPosition(new V())
+  aim.y += a.aimBone === 'head' ? 0.055 : 0.085
+  a.attackPoint = aim
+  a.swingTime = Math.max(0, a.swingTime - dt)
+  const contact = a.swingLength * 0.5
+  if (a.swingTime > contact || a.swingTime + dt <= contact) return
   const origin = a.b['upperarm' + a.attackSide].getWorldPosition(new V())
-  const dir = a.enemy.clone().sub(origin).normalize()
-  const hit = pick(target.root, origin, dir, 1.55)
+  const dir = aim.clone().sub(origin).normalize()
+  const hit = pick(target.root, origin, dir, 0.87)
   if (!hit) return
   const blocked = a.body.world.castRay(
     new a.body.R.Ray(origin, dir),
@@ -69,7 +76,10 @@ export function fight(a, actors, dt) {
       !a.body.parts.some((p) => p.col.handle === c.handle) &&
       !target.body.parts.some((p) => p.col.handle === c.handle),
   )
-  if (!blocked) target.strike(hit, dir, 0.8 * a.state.strength)
+  if (!blocked) {
+    a.state.stamina = Math.max(0, a.state.stamina - 0.067)
+    target.strike(hit, dir, (a.swingLength > 0.49 ? 0.92 : 0.65) * a.state.strength)
+  }
 }
 export function scanner(camera) {
   const tool = new T.Group()
@@ -101,18 +111,4 @@ export function scanner(camera) {
   tool.visible = false
   camera.add(tool)
   return tool
-}
-export function report(n) {
-  $('chart').innerHTML = anatomy(n)
-  const view = $('chart').querySelector('svg')
-  view.onclick = (e) => {
-    if (view.style.transform) {
-      view.style.transform = ''
-      return
-    }
-    const rect = view.getBoundingClientRect()
-    view.style.transformOrigin = e.clientX - rect.left + 'px ' + (e.clientY - rect.top) + 'px'
-    view.style.transform = 'scale(2.35)'
-  }
-  $('health').showModal()
 }

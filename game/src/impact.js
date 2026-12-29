@@ -161,7 +161,7 @@ export function pick(model, origin, direction, limit = 1.8) {
 }
 
 export const stages = ['', 'Синяк', 'Ссадина', 'Кровотечение', 'Рассечение']
-export const maxMarks = 36
+export const maxMarks = 48
 export class Trauma {
   constructor() {
     this.clear()
@@ -177,6 +177,7 @@ export class Trauma {
     this.last = null
     this.wait = 0
     this.chip = 0
+    this.missing = 0
     this.blackouts = 0
   }
   level(key) {
@@ -189,6 +190,7 @@ export class Trauma {
     this.wait = Math.max(0, this.wait - dt)
     for (const mark of this.marks) {
       mark.age += dt
+      mark.fresh += dt
       if (mark.stage >= 3) mark.flowAge += dt
     }
   }
@@ -201,9 +203,16 @@ export class Trauma {
     const stage = Math.min(4, Math.floor(load))
     const covered = surface === 'Sport' || surface === 'Shoes' || surface === 'Hair'
     let event = covered ? 'Ушиб' : stages[stage]
+    let tooth = 0
     if (zone === 'teeth') {
       event = ['', 'Ушиб губы', 'Ссадина губы', 'Скол зуба', 'Скол и кровь'][stage]
       if (stage >= 3 && !this.chip) this.chip = point.x < 0 ? -1 : 1
+      if (stage === 4 && this.missing !== 3) {
+        const bit = point.x < 0 ? 1 : 2
+        tooth = this.missing & bit ? 3 - bit : bit
+        this.missing |= tooth
+        event = 'Выбит зуб'
+      } else if (this.missing) event = 'Ушиб десны'
     } else if (zone === 'nose' && stage >= 3) event = stage === 3 ? 'Кровь из носа' : 'Рассечение носа'
     else if (zone === 'eye' && stage === 2) event = 'Отёк века'
     else if (zone === 'ear' && stage === 2) event = 'Ссадина уха'
@@ -213,7 +222,7 @@ export class Trauma {
     else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
     if (surface === 'Sport') event = ['', 'Ушиб', 'Потёртость', 'Кровь на ткани', 'Разрыв ткани'][stage]
     this.regions.set(key, { load, stage, zone, label: hit.label, event })
-    this.last = { ...hit, event, stage, charge }
+    this.last = { ...hit, event, stage, charge, tooth }
     if (!hit.source) this.wait = 0.255
     this.flinch = 1
     this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
@@ -250,15 +259,24 @@ export class Trauma {
         location.y = 1.602
         location.z = 0.161
       }
-      const i = this.marks.findIndex(
-        (m) => m.key === key && (zone === 'nose' || m.center.distanceTo(location) < m.width),
+      // Never move or evict an older wound. Hits very close to its centre deepen it.
+      const cloth = surface === 'Sport'
+      const old = this.marks.find(
+        (m) =>
+          m.key === key && m.cloth === cloth && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
       )
-      const old = i >= 0 ? this.marks.splice(i, 1)[0] : null
-      if (this.marks.length === maxMarks) return this.last
       const width =
         (zone === 'teeth' || zone === 'lips' ? 0.013 : zone === 'nose' ? 0.017 : head ? 0.021 : 0.033) *
         (1 + 0.12 * stage)
-      this.marks.push({
+      if (old) {
+        old.stage = stage
+        old.width = Math.max(old.width, cloth ? width * 1.65 : width)
+        old.fresh = 0
+        this.last.mark = old
+        return this.last
+      }
+      if (this.marks.length === maxMarks) return this.last
+      this.last.mark = {
         center: location,
         cloth: surface === 'Sport',
         key,
@@ -268,10 +286,14 @@ export class Trauma {
         width: surface === 'Sport' ? width * 1.65 : width,
         normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : hit.normal.clone(),
         bone: hit.bone,
-        flowAge: old?.flowAge || 0,
-        flowAngle: old?.flowAngle,
+        flowAge: 0,
+        fresh: 0,
+        variant: Math.sin(
+          location.x * 312 + location.y * 441 + location.z * 198 + this.marks.length * 17,
+        ),
         bleedIn: 0.22,
-      })
+      }
+      this.marks.push(this.last.mark)
     }
     return this.last
   }

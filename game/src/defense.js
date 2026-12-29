@@ -1,4 +1,5 @@
 import { Vector3 as V } from 'three'
+import { careGoal } from './care.js'
 import { pick } from './impact.js'
 
 const vec = (p) => new V().copy(p)
@@ -67,9 +68,9 @@ export function defend(n, actors, dt) {
       )
     return
   }
-  if (n.age < 0.5 || n.grip.current) return
+  if (n.age < 0.28 || n.grip.current) return
   const arms = n.grip.arms
-    .filter((a) => !n.health.arms[a.side])
+    .filter((a) => !n.health.arms[a.side] && !n.body.parts.find((p) => p.body === a.hand).held)
     .map((a) => ({
       side: a.side,
       hand: a.hand,
@@ -78,8 +79,8 @@ export function defend(n, actors, dt) {
     }))
   if (!arms.length) return
   const opponent = nearest(n, actors, arms)
-  if (!opponent && n.threat <= 0) return
-  n.defending = true
+  n.defending = !!opponent || n.threat > 0 || n.grabbed || n.age < 1.6
+  if (!n.defending && !n.care) return
   if (opponent && opponent.reach < 0.88 && n.cool <= 0) {
     n.cool = 1.55
     n.counterTime = 0.49
@@ -89,9 +90,19 @@ export function defend(n, actors, dt) {
   const outward = opponent ? opponent.aim.clone().sub(head).normalize() : new V(0, 1, 0)
   for (const arm of arms) {
     const punching = opponent?.side === arm.side && n.counterTime > 0
+    const care = careGoal(n, arm.side)
+    if (care && !punching) {
+      steer(arm.hand, care.point, factor * care.weight, dt)
+      continue
+    }
+    if (!n.defending) continue
     const goal = punching
       ? opponent.aim
-      : head.clone().addScaledVector(outward, 0.18).addScaledVector(arm.shoulder.clone().sub(head), 0.32)
+      : head
+          .clone()
+          .addScaledVector(outward, 0.125)
+          .addScaledVector(new V(0, 0, 1).transformDirection(n.b.head.matrixWorld), 0.12)
+          .addScaledVector(arm.shoulder.clone().sub(head), 0.33)
     steer(arm.hand, goal, factor, dt)
     if (punching && n.counterTime <= 0.12 && n.counterTime + dt > 0.12) counter(n, opponent, arm, factor)
   }

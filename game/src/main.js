@@ -1,5 +1,5 @@
 import { defend } from './defense.js'
-import { copyRig, fight, scanner, report } from './actors.js'
+import { copyRig, fight, scanner } from './actors.js'
 import { status } from './health.js'
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -49,9 +49,6 @@ async function start() {
   let aimed = null,
     mode = null
   $('spawn').onclick = () => $('modes').showModal()
-  $('inspect').onclick = () => {
-    if (aimed) report(aimed)
-  }
   $('clearRoom').onclick = () => location.reload()
   for (const key of ['peace', 'enemy', 'off'])
     $(key).onclick = () => {
@@ -64,23 +61,40 @@ async function start() {
       }
       $('spawn').textContent = mode ? (mode === 'enemy' ? 'Агрессор' : 'Обычный') : '＋ NPC'
       $('modes').close()
-      if (mode) message('Коснитесь пола для создания NPC')
+      if (mode) message('Коснитесь пола или ступеньки')
     }
   function spawn(dir) {
     if (actors.length >= 4) return message('Лимит 4 NPC · меню генератора')
     const ray = new R.Ray(camera.position, dir)
-    const result = world.castRay(ray, 12, true)
-    if (!result) return message('Наведите на пол')
-    const p = new V().copy(ray.pointAt(result.timeOfImpact))
-    if (
-      Math.abs(p.y) > 0.05 ||
-      p.distanceTo(camera.position) < 1.77 ||
-      actors.some((n) => n.b.pelvis.getWorldPosition(new V()).setY(0).distanceTo(p) < 1.15) ||
-      props.some((o) => new V().copy(o.body.translation()).setY(0).distanceTo(p) < o.size + 0.41)
-    )
-      return message('Выберите свободное место на полу')
+    const result = world.castRay(ray, 32, true)
+    if (!result) return message('Наведите на пол или лестницу')
+    const hit = new V().copy(ray.pointAt(result.timeOfImpact))
+    const p = new V()
+    const [left, right, back, front] = bounds
+    const space = new R.Capsule(0.58, 0.255)
+    // Search outwards from the tap. Leave room for both feet and the shoulders.
+    function free(x, z) {
+      x = clamp(x, left + 0.46, right - 0.46)
+      z = clamp(z, back + 0.46, front - 0.46)
+      if (Math.hypot(x - camera.position.x, z - camera.position.z) < 0.62) return false
+      const y = ground(x, z)
+      if (Math.abs(y - hit.y) > 0.86 || Math.abs(ground(x - 0.2, z) - ground(x + 0.2, z)) > 0.18)
+        return false
+      p.set(x, y + 0.94, z)
+      if (world.intersectionWithShape(p, new T.Quaternion(), space)) return false
+      p.y = y
+      return true
+    }
+    let found = free(hit.x, hit.z)
+    for (let i = 1; i <= 4 && !found; i++) {
+      for (let j = 0; j < 12 && !found; j++) {
+        const angle = (j * Math.PI) / 6
+        found = free(hit.x + 0.24 * i * Math.cos(angle), hit.z + 0.24 * i * Math.sin(angle))
+      }
+    }
+    if (!found) return message('Здесь недостаточно места для NPC')
     const n = new Person(scene, copyRig(gltf.scene, mode === 'enemy'), world, R, props, supports)
-    n.home = p.setY(0)
+    n.home = p
     n.hostile = mode === 'enemy'
     n.id = actors.length + 1
     n.reset()
@@ -201,7 +215,7 @@ async function start() {
       ? new V(screen.x, screen.y, 0.5).unproject(camera).sub(camera.position).normalize()
       : direction()
     if (mode) return spawn(dir)
-    if (carry.held) {
+    if (carry.held && !carry.actor) {
       carry.swing(power, dir)
       return
     }
@@ -216,6 +230,7 @@ async function start() {
 
     if (who?.trauma.wait > 0) return
     if (!hit || hit.distance > 1.8) {
+      fist.swing(dir, power, !!carry.actor)
       message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
       return
     }
@@ -230,17 +245,37 @@ async function start() {
       (col) => !who.body.parts.some((p) => p.col.handle === col.handle),
     )
     if (obstruction) {
+      fist.swing(dir, power, !!carry.actor)
       message('Путь закрыт')
       return
     }
-    fist.swing(dir)
+    const side = fist.swing(dir, power, !!carry.actor)
     npc = who
-    pending = { who, hit, dir, power, ticks: 6 }
+    const local = who.b[hit.bone].worldToLocal(hit.world.clone())
+    pending = { who, hit, local, side, dir, power, ticks: 6 + Math.round(power * 2) }
   }
   function contactStrike() {
-    const { who, hit, dir, power } = pending
+    const { who, hit, local, side, dir, power } = pending
     pending = null
-    who.strike(hit, dir, power)
+    // Re-test the moving target at contact. A raised forearm can now block mid-swing.
+    const point = who.b[hit.bone].localToWorld(local)
+    if (point.distanceTo(hit.world) > 0.32) return message('Промах')
+    const line = point.sub(camera.position).normalize()
+    const touch = pick(who.root, camera.position, line, 1.83)
+    if (!touch) return message('Промах')
+    const obstacle = world.castRay(
+      new R.Ray(camera.position, line),
+      touch.distance,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (c) => !who.body.parts.some((p) => p.col.handle === c.handle),
+    )
+    if (obstacle) return message('Путь закрыт')
+    const lateral = new V(-side, 0, 0).applyQuaternion(camera.quaternion)
+    who.strike(touch, dir.addScaledVector(lateral, 0.08 + power * 0.22).normalize(), power)
   }
   function impact(npc) {
     return (result) => {
@@ -291,6 +326,7 @@ async function start() {
         $('slow').lastChild.textContent = slow ? '¼×' : '1×'
         break
       case 'reset':
+        if (carry.actor) carry.grab(null)
         npc = aimed || npc
         npc.reset()
         fist.reset()
@@ -319,12 +355,30 @@ async function start() {
           message('Свист')
         }
         break
-      case 'grab':
-        carry.grab(t)
+      case 'grab': {
+        if (mode) $('off').click()
+        const ray = new R.Ray(camera.position, dir)
+        const h = world.castRay(ray, 3.65, true)
+        const part = [...props, ...actors.flatMap((n) => n.body.parts)].find(
+          (x) => x.col.handle === h?.collider.handle,
+        )
+        const selected = part || (!h ? t : null)
+        const owner = actors.find((n) => n.body.parts.includes(selected))
+        carry.grab(selected, owner)
+        if (carry.actor) {
+          npc = carry.actor
+          focusOn(false)
+        }
         break
+      }
       case 'push': {
         const power = 0.69 + clamp(duration / 620, 0, 1) * 1.84
-        if (carry.held) {
+        if (carry.actor) {
+          const actor = carry.actor,
+            link = carry.held
+          carry.grab(null)
+          actor.push(dir, Math.min(1.45, power), link.name)
+        } else if (carry.held) {
           carry.launch(3 + power * 3)
         } else if (t?.size) {
           t.body.setLinvel(dir.multiplyScalar(3 + power * 3), true)
@@ -417,7 +471,6 @@ async function start() {
     }
     const rayHit = world.castRay(new R.Ray(c, direction()), 12, true)
     aimed = actors.find((n) => n.body.parts.some((p) => p.col.handle === rayHit?.collider.handle))
-    $('inspect').hidden = !aimed
     if (aimed && !focus) npc = aimed
     aimFace()
     fist.tick(dt)
@@ -441,17 +494,6 @@ async function start() {
           : condition
     if ($('condition').textContent !== label) $('condition').textContent = label
   }
-  const labels = [
-    'Выносливость',
-    'Усталость',
-    'Страх',
-    'Стресс',
-    'Агрессия',
-    'Боль',
-    'Сознание',
-    'Равновесие',
-    'Сила мышц',
-  ]
   let then = performance.now(),
     frames = 0,
     since = then,
@@ -486,11 +528,6 @@ async function start() {
         ((1000 * frames) / (now - since)).toFixed((1000 * frames) / (now - since) < 1 ? 1 : 0) + ' FPS'
       frames = 0
       since = now
-      $('status').textContent = $('stats').checked
-        ? Object.values(npc.state)
-            .map((v, i) => labels[i].padEnd(14) + Math.round(v * 100) + '%')
-            .join('\n')
-        : ''
     }
     renderer.render(scene, camera)
     requestAnimationFrame(frame)

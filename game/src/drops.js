@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { ground } from './room.js'
 const V = T.Vector3
 const MAX_DROPS = 64,
@@ -63,20 +64,38 @@ export class Drops {
       obj.instanceMatrix.setUsage(T.DynamicDrawUsage)
       scene.add(obj)
     }
+    const crown = new RoundedBoxGeometry(0.0085, 0.012, 0.006, 2, 0.0023)
+    const ivory = new T.MeshStandardMaterial({ color: 0xe5d6b7, roughness: 0.36 })
+    this.teeth = [1, 2].map(() => {
+      const mesh = new T.Mesh(crown, ivory)
+      mesh.castShadow = true
+      scene.add(mesh)
+      return { mesh, v: new V(), rest: false }
+    })
     this.temp = new T.Object3D()
     this.reset()
   }
   reset() {
+    for (const t of this.teeth) t.mesh.visible = false
     this.flying = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
   splash(hit, dir) {
     if (hit.stage < 3 || ['Hair', 'Shoes'].includes(hit.surface)) return
     const force = Math.min(1, 0.32 + hit.charge * 0.48 + (hit.severity || 0) * 0.014)
-    const cloth = hit.surface === 'Sport'
-    const count = Math.floor((cloth ? 7 : 13) * force * (hit.stage === 4 ? 1.5 : 1))
     const axis = dir.clone().normalize().negate()
     const start = hit.world.clone().addScaledVector(axis, 0.012)
+    if (hit.tooth) {
+      const t = this.teeth[hit.tooth - 1]
+      t.mesh.visible = true
+      t.rest = false
+      t.mesh.position.copy(start)
+      t.v.copy(axis).multiplyScalar(1 + force)
+      t.v.y += 0.62
+      t.v.x += hit.tooth === 1 ? -0.53 : 0.53
+    }
+    const cloth = hit.surface === 'Sport'
+    const count = Math.floor((cloth ? 7 : 13) * force * (hit.stage === 4 ? 1.5 : 1))
     const floor = ground(start.x, start.z)
     for (let i = 0; i < count && this.flying.length < MAX_DROPS; i++) {
       const side = new V().randomDirection()
@@ -107,8 +126,26 @@ export class Drops {
     this.spots.count = Math.min(MAX_SPOTS, this.spots.count + 1)
   }
   tick(dt) {
+    for (const t of this.teeth) {
+      if (!t.mesh.visible || t.rest) continue
+      const p = t.mesh.position
+      t.v.y -= 9.81 * dt
+      p.addScaledVector(t.v, dt)
+      t.mesh.rotation.x += 17 * dt
+      t.mesh.rotation.z += dt * 6
+      const floor = ground(p.x, p.z) + 0.004
+      if (p.y <= floor) {
+        p.y = floor
+        t.v.multiplyScalar(0.54)
+        t.v.y *= -0.51
+        if (t.v.y < 0.22) {
+          t.rest = true
+          t.mesh.rotation.x = Math.PI / 2
+        }
+      }
+    }
     for (const m of this.npc.trauma.marks) {
-      if (m.stage < 3 || m.age > (m.cloth ? 4 : 10)) continue
+      if (m.stage < 3 || m.fresh > (m.cloth ? 4 : 10)) continue
       const { bone, inv } = this.transforms.get(m.bone)
       const frame = new T.Matrix4().multiplyMatrices(bone.matrixWorld, inv)
       const n = m.normal
@@ -122,9 +159,19 @@ export class Drops {
         const g = down.clone().transformDirection(frame.clone().invert())
         m.flowAngle = Math.atan2(g.dot(h), -g.dot(v))
       }
-      m.bleedIn -= dt
+      const care = this.npc.care
+      const pressing =
+        care?.mark === m &&
+        care.age > 1.5 &&
+        care.age < care.duration - 0.4 &&
+        !this.npc.trauma.sleep &&
+        !this.npc.health.arms[care.hand] &&
+        this.npc.b['hand' + care.hand]
+          .getWorldPosition(new V())
+          .distanceTo(this.npc.b[care.bone].localToWorld(care.local.clone())) < 0.165
+      m.bleedIn -= dt * (pressing ? 0.18 : 1)
       if (m.bleedIn > 0 || this.flying.length >= MAX_DROPS) continue
-      m.bleedIn = (m.stage === 4 ? 0.22 : 0.41) * (1 + m.age * 0.5) * (0.8 + Math.random() * 0.43)
+      m.bleedIn = (m.stage === 4 ? 0.22 : 0.41) * (1 + m.fresh * 0.5) * (0.8 + Math.random() * 0.43)
       const normal = n.clone().transformDirection(frame)
       const p = m.center.clone().applyMatrix4(frame).addScaledVector(normal, 0.01)
       const v = normal.multiplyScalar(0.16 + Math.random() * 0.24)

@@ -83,8 +83,12 @@ export function makeFist(model, camera) {
   geo.setIndex(indices)
   geo.computeVertexNormals()
   const arm = new T.Mesh(geo, new T.MeshStandardMaterial({ map: skin.material.map, roughness: 0.71 }))
-  camera.add(arm)
-  arm.visible = false
+  const hands = [arm, arm.clone()]
+  camera.add(...hands)
+  for (const hand of hands) hand.visible = false
+  let active = 1,
+    power = 0,
+    holding = false
   let age = 1,
     aim = new V()
   return {
@@ -96,29 +100,48 @@ export function makeFist(model, camera) {
       grip.position.set(0.007, -0.086, 0.059)
       tool.add(grip)
     },
-    swing(direction) {
+    swing(direction, force, grabbed) {
+      holding = grabbed
+      power = force
+      active = holding ? 0 : 1 - active
       age = 0
       aim.copy(direction).applyQuaternion(camera.quaternion.clone().invert())
+      return active === 0 ? 1 : -1
     },
     reset() {
       age = 1
-      arm.visible = false
+      for (const hand of hands) hand.visible = false
     },
     tick(dt) {
       age += dt
-      arm.visible = age < 0.31
-      if (!arm.visible) return
-      const t =
-        age < 0.113
-          ? T.MathUtils.smoothstep(age, 0, 0.113)
-          : 1 - T.MathUtils.smoothstep(age, 0.113, 0.31)
       const scale = 1 / camera.zoom
-      arm.scale.setScalar(scale)
-      arm.position
-        .copy(aim)
-        .multiplyScalar(0.14 + 0.24 * t)
-        .addScaledVector(new V(0.21 - 0.144 * t, -0.26 + 0.223 * t, 0), scale)
-      arm.rotation.set(0.74 - 0.24 * t, 0.68 - 0.13 * t, -0.36 + 0.19 * t)
+      const contact = 0.1 + power * 0.033
+      const t =
+        age < contact
+          ? T.MathUtils.smoothstep(age, 0, contact)
+          : 1 - T.MathUtils.smoothstep(age, contact, 0.32 + power * 0.07)
+      const lower = T.MathUtils.smoothstep(age, 0.41, 0.69)
+      for (const [i, hand] of hands.entries()) {
+        const k = i === 0 ? 1 : -1
+        hand.visible = age < 0.69 && (!holding || i === 0)
+        if (!hand.visible) continue
+        const reach = i === active ? t : 0
+        const arc = power * Math.sin(Math.PI * reach)
+        hand.scale.set(k * scale, scale, scale)
+        hand.position
+          .set(
+            k * (0.158 - 0.108 * reach + 0.046 * arc),
+            -0.145 + 0.107 * reach - 0.17 * lower - 0.018 * (t - reach),
+            -0.272,
+          )
+          .multiplyScalar(scale)
+        hand.position.addScaledVector(aim, (0.16 + 0.064 * power) * reach * scale)
+        hand.rotation.set(
+          0.85 - 0.39 * reach,
+          k * (0.61 - 0.2 * reach + 0.31 * arc),
+          k * (-0.46 + 0.47 * reach + 0.14 * arc),
+        )
+      }
     },
   }
 }
