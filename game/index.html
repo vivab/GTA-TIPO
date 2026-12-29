@@ -34,13 +34,9 @@
       <div id="result" aria-live="polite"></div>
       <div id="condition"></div>
     </div>
-    <dialog id="health">
-      <header>
-        <span id="patient"></span
-        ><button aria-label="Закрыть" onclick="this.closest('dialog').close()">×</button>
-      </header>
+    <dialog id="health" aria-label="Состояние">
+      <button aria-label="Закрыть" onclick="this.closest('dialog').close()">×</button>
       <div id="chart"></div>
-      <p>Игровая оценка на момент осмотра · Симуляция приостановлена</p>
     </dialog>
     <dialog id="modes">
       <header>Генератор NPC<button onclick="this.closest('dialog').close()">×</button></header>

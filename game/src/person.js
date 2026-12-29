@@ -14,7 +14,10 @@ const angle = (x) => Math.atan2(Math.sin(x), Math.cos(x))
 const worldRot = (b) => b.getWorldQuaternion(new Q())
 function aim(b, child, target) {
   const at = pos(b)
-  const q = new Q().setFromUnitVectors(pos(child).sub(at).normalize(), target.clone().sub(at).normalize())
+  const q = new Q().setFromUnitVectors(
+    pos(child).sub(at).normalize(),
+    target.clone().sub(at).normalize(),
+  )
   b.quaternion.copy(worldRot(b.parent).invert().multiply(q).multiply(worldRot(b)))
 }
 // Analytical two-link IK with a pole vector to choose the bend plane.
@@ -67,6 +70,10 @@ export class Person {
     this.enemy = null
     this.swingTime = 0
     this.cool = 0
+    this.threat = 0
+    this.counterTime = 0
+    this.defending = false
+    this.recovering = 0
     this.skin.update(this.trauma, 0.11, 0)
     this.state = {
       stamina: 1,
@@ -157,10 +164,37 @@ export class Person {
   strike(hit, direction, power = 0) {
     const t = this.trauma,
       s = this.state
-    if (this.health.dead || !hit || (!hit.source && t.wait > 0)) return null
+    if (!hit || (!hit.source && t.wait > 0)) return null
+    if (this.health.dead) {
+      if (!hit.source) {
+        t.wait = 0.255
+        const part = this.body.parts.find((p) => p.name === hit.bone)
+        part?.body.applyImpulseAtPoint(
+          direction
+            .clone()
+            .normalize()
+            .multiplyScalar(0.84 + power * 2.35),
+          hit.world,
+          true,
+        )
+      }
+      return null
+    }
+    this.threat = 2.2
+    if (this.defending && this.phase === 'fall' && !t.sleep && isHead(hit.zone)) power *= 0.48
     const down = this.phase === 'fall' || this.phase === 'rise' || this.phase === 'sit'
     const result = t.record(hit, power, s)
+    const before = this.health
     this.health = assess(t)
+    for (const bone of this.health.fractures) {
+      if (before.fractures.has(bone)) continue
+      result.event = bone === 'skull' ? 'Перелом черепа' : 'Перелом'
+      if (bone === 'skull') {
+        t.sleep = Math.max(t.sleep, 12)
+        t.down = 'ko'
+        s.consciousness = 0
+      }
+    }
     if (this.health.sit && !t.down) t.down = 'kd'
     if (this.health.dead) {
       t.sleep = Infinity
@@ -191,16 +225,25 @@ export class Person {
       this.age = 0
       this.velocity.addScaledVector(dir.clone().setY(0), 0.24 + 0.32 * power)
       this.lean.copy(dir).multiplyScalar(0.12 + 0.18 * power)
-      if (!hit.source) piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
+      if (!hit.source)
+        piece?.body.applyImpulseAtPoint(dir.multiplyScalar(0.9 + 2 * power), hit.world, true)
     }
     this.face()
+    this.blood?.splash(result, direction)
     this.onImpact?.(result)
     return result
   }
   tick(dt, player) {
     if (!Number.isFinite(dt) || dt <= 0) return
     const injury = this.trauma
+    const asleep = injury.sleep > 0
     injury.tick(dt)
+    this.threat = Math.max(0, this.threat - dt)
+    if (asleep && !injury.sleep) {
+      this.recovering = 11
+      injury.shock *= 0.25
+    }
+    this.recovering = Math.max(0, this.recovering - dt)
     this.t += dt
     this.age += dt
     this.contacts.before(dt)
@@ -212,8 +255,14 @@ export class Person {
       s[k] = clamp(s[k] - dt * { fear: 0.065, pain: 0.035, aggression: 0.07, stress: 0.046 }[k], 0, 1)
     s.fatigue = damp(s.fatigue, 1 - s.stamina, 1, dt)
     const alert = clamp(1 - s.pain * 0.37 - s.stress * 0.09 - injury.shock * 0.49, 0.14, 1)
-    s.consciousness = injury.sleep > 0 ? 0 : damp(s.consciousness, alert, 3, dt)
+    s.consciousness = injury.sleep > 0 ? 0 : damp(s.consciousness, alert, this.recovering ? 1.18 : 3, dt)
     s.strength = clamp(1 - s.fatigue * 0.45 - s.pain * 0.32, 0.35, 1)
+    s.strength *= 1 - Math.min(0.25, injury.blackouts * 0.055) - (0.24 * this.recovering) / 11
+    if (injury.sleep) {
+      this.defending = false
+      this.counterTime = 0
+    }
+    if (this.health.fractures.has('skull')) s.strength *= 0.64
     if (this.health.dead) {
       s.strength = 0
       s.stamina = 0
@@ -233,6 +282,18 @@ export class Person {
         injury.sleep > 0 ? 0 : Math.max(0, 1 - this.age) * 1.6,
       )
       this.grip.step(dt)
+      if (
+        this.age > 1.7 &&
+        !injury.sleep &&
+        !this.riseDelay &&
+        s.consciousness > 0.32 &&
+        !this.health.dead
+      ) {
+        const effort = Math.max(0, Math.sin((this.age - 1.7) * 3.2))
+        const chest = this.body.parts[3].body
+        if (chest.worldCom().y < r.position.y + 0.48)
+          chest.applyImpulse(new V(0, effort * dt * 240 * s.strength, 0), true)
+      }
       if (
         !this.health.prone &&
         this.riseDelay === 0 &&
@@ -293,10 +354,13 @@ export class Person {
       else if (Math.abs(ground(r.position.x, previous.z) - floor) <= 0.25) r.position.z = previous.z
       else r.position.copy(previous)
     }
-    this.gaitVelocity.lerp(r.position.clone().sub(previous).setY(0).divideScalar(dt), 1 - Math.exp(-dt * 10))
+    this.gaitVelocity.lerp(
+      r.position.clone().sub(previous).setY(0).divideScalar(dt),
+      1 - Math.exp(-dt * 10),
+    )
     r.position.y = damp(r.position.y, ground(r.position.x, r.position.z), 13, dt)
     this.walk = damp(this.walk, Math.min(1, this.gaitVelocity.length() * 1.7), 12, dt)
-    let guard = d < 0.62 ? 1 : 0
+    let guard = this.defending || d < 0.62 ? 1 : 0
     for (const { body } of this.props) {
       const rel = new V().copy(body.translation()).sub(r.position)
       const motion = new V().copy(body.linvel())
@@ -350,7 +414,8 @@ export class Person {
       t.sleep > 0
         ? 1
         : clamp(Math.max(1 - Math.abs(this.t - this.nextBlink - 0.09) / 0.115, t.flinch * 1.35), 0.11, 1)
-    const tension = t.sleep > 0 ? 0.06 : Math.min(1, this.state.stress + this.state.pain + t.flinch * 0.52)
+    const tension =
+      t.sleep > 0 ? 0.06 : Math.min(1, this.state.stress + this.state.pain + t.flinch * 0.52)
     this.skin.update(t, blink, tension)
     for (const m of this.morph) if (m.material.name === 'Brows') m.morphTargetInfluences[1] = tension
   }
@@ -470,7 +535,11 @@ export class Person {
     b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036, limp)
     b.spine_01.rotation.set(lean.z * 0.6, 0.02, -lean.x * 0.6)
     b.spine_02.rotation.set(-0.04 + lean.z * 0.4 + crouch * 0.6, this.look * 0.2, -lean.x * 0.4)
-    b.spine_03.rotation.set(0.01 - 0.014 * breath, Math.sin(t * 0.84) * 0.031 + this.look * 0.13, sway * 0.7)
+    b.spine_03.rotation.set(
+      0.01 - 0.014 * breath,
+      Math.sin(t * 0.84) * 0.031 + this.look * 0.13,
+      sway * 0.7,
+    )
     b.spine_03.scale.set(1 + 0.004 * breath, 1 + 0.006 * breath, 1 + 0.011 * breath)
     b.neck_01.rotation.set(0.036, this.look * 0.19, -0.02)
     const pitch = Math.atan2(
@@ -524,7 +593,8 @@ export class Person {
       )
       e.rotation.set(0.45 - s.stress * 0.26, -k * 0.05, -0.18 * k)
       hand.rotation.set(0.06, 0, 0.03 * k)
-      const support = this.brace(k, a, dt)
+      const weak = this.health.arms['_' + side]
+      const support = weak ? { weight: 0 } : this.brace(k, a, dt)
       if (this.guard > 0.01 || rise || support.weight > 0.01) {
         const aq = a.quaternion.clone(),
           eq = e.quaternion.clone()
@@ -546,7 +616,12 @@ export class Person {
           new V(k, -1, -0.4).applyAxisAngle(Y, r.rotation.y),
         )
       }
-      if (this.attackPoint && k === -1) {
+      if (weak) {
+        a.rotation.set(0.16, 0.05 * k, -0.23 * k)
+        e.rotation.set(0.21, 0, -0.05 * k)
+        hand.rotation.x = 0.39
+      }
+      if (this.attackPoint && '_' + side === this.attackSide && !weak) {
         const aq = a.quaternion.clone(),
           eq = e.quaternion.clone()
         reach(a, e, hand, this.attackPoint, new V(-1, -0.4, 0).applyAxisAngle(Y, r.rotation.y))

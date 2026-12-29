@@ -177,6 +177,7 @@ export class Trauma {
     this.last = null
     this.wait = 0
     this.chip = 0
+    this.blackouts = 0
   }
   level(key) {
     return this.regions.get(key)?.stage || 0
@@ -212,7 +213,7 @@ export class Trauma {
     else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
     if (surface === 'Sport') event = ['', 'Ушиб', 'Потёртость', 'Кровь на ткани', 'Разрыв ткани'][stage]
     this.regions.set(key, { load, stage, zone, label: hit.label, event })
-    this.last = { ...hit, event, stage }
+    this.last = { ...hit, event, stage, charge }
     if (!hit.source) this.wait = 0.255
     this.flinch = 1
     this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
@@ -231,7 +232,10 @@ export class Trauma {
     state.balance = Math.max(0, state.balance - impact / Math.max(0.5, state.strength))
     if (this.shock + 0.12 * state.fatigue + 0.11 * state.pain >= 1) {
       this.down = 'ko'
-      this.sleep = 6.5 + 2 * state.fatigue
+      if (!this.sleep) {
+        this.sleep = 6.5 + 2 * state.fatigue
+        this.blackouts++
+      }
       state.consciousness = 0
       state.balance = 0
     } else if (state.balance < 0.24 && this.sleep === 0) this.down = 'kd'

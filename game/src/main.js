@@ -1,3 +1,4 @@
+import { defend } from './defense.js'
 import { copyRig, fight, scanner, report } from './actors.js'
 import { status } from './health.js'
 import * as T from 'three'
@@ -212,7 +213,7 @@ async function start() {
         hit = h
       }
     }
-    if (who?.health.dead) return message('NPC погиб')
+
     if (who?.trauma.wait > 0) return
     if (!hit || hit.distance > 1.8) {
       message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
@@ -406,6 +407,7 @@ async function start() {
     if (pending && --pending.ticks === 0) contactStrike()
     for (const n of actors) {
       fight(n, actors, dt)
+      defend(n, actors, dt)
       n.tick(dt, c)
     }
     world.step()

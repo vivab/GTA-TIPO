@@ -80,23 +80,40 @@ for(int i=0;i<markCount;i++){
   float scratch=(1.-smoothstep(.14,.68,dist))*smoothstep(.47,.87,fine.g+.25*medium.r);
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.37,.036,.022),edge*scratch*.82);
   if(stage<2.5)continue;
+  #ifdef FABRIC
+  // Fabric absorbs moisture along fibres instead of forming a stream.
+  float wick=smoothstep(.0,4.,age);
+  float fuzz=blotch*.46+.17*(medium.y-.5)+.07*(fine.x-.5);
+  vec2 bias=vec2(sin(meta.w),-cos(meta.w));
+  float spread=length((q-bias*.16*wick)*vec2(.94,1.08))+fuzz;
+  float radiusWet=(stage>3.5?.71:.45)+wick*.38;
+  float fabricStain=edge*(1.-smoothstep(radiusWet*.60,radiusWet+.18,spread));
+  float flecks=step(.73,medium.r)*step(.56,fine.g)*edge*(1.-smoothstep(radiusWet,radiusWet+.61,spread));
+  float wetCore=edge*(1.-smoothstep(.0,radiusWet*.72,spread));
+  vec3 soaked=mix(diffuseColor.rgb*vec3(.35,.07,.08),vec3(.094,.002,.006),.58+.28*medium.g);
+  diffuseColor.rgb=mix(diffuseColor.rgb,soaked,max(fabricStain,flecks));
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.17,.004,.006),wetCore*.66);
+  skinWet=max(skinWet,wetCore*.27*(1.-smoothstep(3.,16.,age)));
+  #else
   float cutWidth=stage>3.5?.104:.061;
   float cut=(meta.z<0.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.18,stage>3.5?.78:.49,abs(q.x)));
   float time=abs(meta.z);
   vec2 downFlow=vec2(sin(meta.w),-cos(meta.w));
   vec2 flow=vec2(dot(q,vec2(-downFlow.y,downFlow.x)),dot(q,downFlow));
-  float tail=smoothstep(.0,2.1,time)*(stage>3.5?3.22:2.08);
-  float wav=sin(flow.y*6.+meta.y)*.043+.078*blotch+.024*(fine.x-.5);
+  float tail=smoothstep(.0,2.9,time)*(stage>3.5?2.45:1.55);
+  float wav=.073*sin(flow.y*3.3+meta.y*3.)+.09*blotch+.032*(fine.x-.5);
   float stream=abs(flow.x-.055-wav-.045*flow.y);
-  float width=(stage>3.5?.132:.095)*(.95-.115*flow.y+.26*medium.r);
+  float width=(stage>3.5?.099:.075)*(.95-.115*flow.y+.26*medium.r);
   float drip=(1.-smoothstep(.018,width,stream))*(1.-smoothstep(tail-.09,tail+.07,flow.y))*smoothstep(-.11,.03,flow.y);
   float drop=(1.-smoothstep(.037,.126,length(vec2(stream,(flow.y-tail)*.67))))*smoothstep(.1,.45,time);
   float fork=abs(flow.x+.25+wav*.62+.07*flow.y);
   float second=(1.-smoothstep(.018,.075,fork))*smoothstep(-.07,.15,flow.y)*(1.-smoothstep(tail*.54,tail*.58+.04,flow.y));
   float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
-  float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*.8,0.,1.)*edge;
-  vec3 red=mix(vec3(.39,.005,.004),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
+  float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*.49,0.,1.)*edge;
+  vec3 red=mix(vec3(.235,.003,.006),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
+  skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
+  #endif
   #ifdef FABRIC
   if(stage>3.5 && edge>.4){
     float slit=abs(line+.04*sin(q.x*51.));
@@ -105,7 +122,6 @@ for(int i=0;i<markCount;i++){
     diffuseColor.rgb+=vec3(.14)*step(.81,fine.r)*smoothstep(.08,.11,slit)*(1.-smoothstep(.11,.18,slit))*(1.-smoothstep(.37,.74,abs(q.x)));
   }
   #endif
-  skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
 }`
 
 export class Skin {

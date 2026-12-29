@@ -289,7 +289,9 @@ test('conscious falling NPC reaches for a nearby rail, grips briefly and release
   const { npc, step, world } = await create()
   npc.supports.push({
     fixed: true,
-    col: world.createCollider(R.ColliderDesc.cuboid(0.033, 0.033, 0.69).setTranslation(-0.76, 0.94, -1.03)),
+    col: world.createCollider(
+      R.ColliderDesc.cuboid(0.033, 0.033, 0.69).setTranslation(-0.76, 0.94, -1.03),
+    ),
   })
   step(20)
   npc.push(new V(0, 0, -1), 2.0)
@@ -382,15 +384,17 @@ test('lasting injuries limit recovery to sitting, then lying, with death and man
     }
   }
   add(10)
+  assert.equal(npc.health.sit, false)
+  add(30)
   step(850)
   assert.equal(npc.phase, 'sit')
   assert.ok(npc.b.pelvis.getWorldPosition(new V()).y < 0.3)
   assert.ok(npc.trauma.marks.some((m) => m.cloth))
-  add(7)
+  add(22)
   step(850)
   assert.equal(npc.phase, 'fall')
   assert.equal(npc.health.dead, false)
-  add(8)
+  add(36)
   step(700)
   assert.equal(npc.health.dead, true)
   assert.equal(npc.state.consciousness, 0)
@@ -492,5 +496,135 @@ test('get-up recenters without a pose snap and hands off to dynamic bodies', asy
   const pos = npc.root.position.clone()
   npc.tick(0, new V())
   assert.equal(pos.distanceTo(npc.root.position), 0)
+  world.free()
+})
+test('fractures accumulate independently, disable support and appear on the diagram', async () => {
+  const { npc, step, world } = await create()
+  const { anatomy } = await import('../src/anatomy.js')
+  const { identify } = await import('../src/impact.js')
+  const damage = (point, count) => {
+    const region = identify(point)
+    for (let i = 0; i < count; i++) {
+      const hit = {
+        ...region,
+        point,
+        world: npc.b[region.bone].getWorldPosition(new V()),
+        normal: new V(0, 0, 1),
+        surface: 'Skin',
+      }
+      npc.strike(hit, new V(0, 0, -1), 1)
+      step(18)
+    }
+  }
+  step(21)
+  const arm = new V(0.38, 1.3, 0)
+  damage(arm, 5)
+  assert.equal(npc.health.fractures.size, 0)
+  damage(arm, 12)
+  assert.equal(npc.health.arms._l, true)
+  assert.equal(npc.health.arms._r, false)
+  assert.match(anatomy(npc), /data-fracture="forearm_l" fill="#a536ed"/)
+  damage(new V(-0.1, 0.33, 0), 17)
+  assert.ok(npc.health.sit && npc.health.legs._r && !npc.health.prone)
+  damage(new V(0.1, 0.33, 0), 17)
+  assert.ok(npc.health.prone && !npc.health.dead)
+  npc.reset()
+  step(20)
+  damage(new V(0, 1.72, 0.13), 24)
+  assert.ok(npc.health.fractures.has('skull') && npc.trauma.sleep > 8)
+  assert.match(anatomy(npc), /data-fracture="skull"/)
+  assert.equal(npc.health.dead, false)
+  npc.reset()
+  assert.doesNotMatch(anatomy(npc), /data-fracture/)
+  world.free()
+})
+test('conscious defense stops during a blackout and strength recovers gradually', async () => {
+  const { npc, step, world } = await create()
+  const { defend } = await import('../src/defense.js')
+  step(20)
+  npc.threat = 1
+  defend(npc, [npc], 1 / 60)
+  assert.ok(npc.defending)
+  for (let i = 0; i < 4 && !npc.trauma.sleep; i++) {
+    npc.strike(headRay(npc, 0, 1.633), new V(0, 0, -1), 1)
+    step(26)
+  }
+  assert.equal(npc.trauma.down, 'ko')
+  defend(npc, [npc], 1 / 60)
+  assert.ok(!npc.defending)
+  step(Math.floor(npc.trauma.sleep * 60) + 2)
+  assert.ok(npc.state.consciousness > 0 && npc.state.consciousness < 0.08)
+  const strength = npc.state.strength
+  step(440)
+  assert.ok(npc.state.strength > strength && npc.state.strength < 1)
+  assert.equal(npc.phase, 'idle')
+  world.free()
+})
+test('conscious victim can counter a nearby aggressive NPC from the ground', async () => {
+  const { npc, world } = await create()
+  const { fight } = await import('../src/actors.js')
+  const { defend } = await import('../src/defense.js')
+  const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const attacker = new Person(new Scene(), scene, world, R, [])
+  attacker.hostile = true
+  attacker.home = new V(2, 0, 1)
+  attacker.reset()
+  const actors = [npc, attacker],
+    player = new V(0, 1.47, 2.77),
+    dt = 1 / 60
+  let swings = 0,
+    covered = 0
+  for (let i = 0; i < 1800; i++) {
+    for (const n of actors) {
+      fight(n, actors, dt)
+      defend(n, actors, dt)
+      n.tick(dt, player)
+    }
+    world.step()
+    for (const n of actors) n.sync()
+    if (npc.phase === 'fall' && npc.defending) covered++
+    if (npc.counterTime > 0) swings++
+    if (npc.trauma.sleep) assert.equal(npc.counterTime, 0)
+    if (attacker.health.total > 0) break
+  }
+  console.log({ swings, covered, counterDamage: attacker.health.total })
+  assert.ok(swings && covered && attacker.health.total > 0)
+  world.free()
+})
+test('a passive body stays dead after contact and the diagram clears on reset', async () => {
+  const { anatomy } = await import('../src/anatomy.js')
+  const { npc, step, world } = await create()
+  step(20)
+  npc.trauma.regions.set('chest', { load: 151, stage: 4, zone: 'chest' })
+  const hit = pick(npc.root, new V(0, 1.3, 1), new V(0, 0, -1))
+  npc.strike(hit, new V(0, 0, -1), 1)
+  step(180)
+  assert.ok(npc.health.dead)
+  assert.match(anatomy(npc), /#ab183f/)
+  const total = npc.health.total
+  const center = npc.b.spine_03.getWorldPosition(new V())
+  npc.strike({ ...hit, world: center }, new V(0, -1, 0), 1)
+  step(720)
+  assert.equal(npc.phase, 'fall')
+  assert.equal(npc.state.consciousness, 0)
+  assert.equal(npc.health.total, total)
+  assert.equal(npc.trauma.sleep, Infinity)
+  npc.reset()
+  assert.doesNotMatch(anatomy(npc), /#ab183f/)
+  world.free()
+})
+test('droplets settle on the floor, persist and clear with the scene', async () => {
+  const { Drops } = await import('../src/drops.js')
+  const { npc, world } = await create()
+  const drops = new Drops(new Scene(), npc)
+  const hit = { stage: 4, charge: 1, world: new V(0, 1.5, 0), surface: 'Sport' }
+  drops.splash(hit, new V(0, 0, -1))
+  assert.ok(drops.flying.length > 1)
+  const count = drops.flying.length
+  for (let i = 0; i < 600; i++) drops.tick(1 / 60)
+  assert.equal(drops.spots.count, count)
+  assert.equal(drops.flying.length, 0)
+  drops.reset()
+  assert.equal(drops.spots.count, 0)
   world.free()
 })

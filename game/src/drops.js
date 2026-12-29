@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { ground } from './room.js'
 const V = T.Vector3
-const MAX_DROPS = 36,
+const MAX_DROPS = 64,
   MAX_SPOTS = 1024
 const down = new V(0, -1, 0)
 
@@ -48,9 +48,9 @@ export class Drops {
       new T.PlaneGeometry(),
       new T.MeshStandardMaterial({
         map: spatter(),
-        color: 0x660d0e,
-        roughness: 0.32,
-        alphaTest: 0.31,
+        color: 0x55080c,
+        roughness: 0.58,
+        alphaTest: 0.12,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -70,12 +70,36 @@ export class Drops {
     this.flying = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
-  stain(p, r) {
+  splash(hit, dir) {
+    if (hit.stage < 3 || ['Hair', 'Shoes'].includes(hit.surface)) return
+    const force = Math.min(1, 0.32 + hit.charge * 0.48 + (hit.severity || 0) * 0.014)
+    const cloth = hit.surface === 'Sport'
+    const count = Math.floor((cloth ? 7 : 13) * force * (hit.stage === 4 ? 1.5 : 1))
+    const axis = dir.clone().normalize().negate()
+    const start = hit.world.clone().addScaledVector(axis, 0.012)
+    const floor = ground(start.x, start.z)
+    for (let i = 0; i < count && this.flying.length < MAX_DROPS; i++) {
+      const side = new V().randomDirection()
+      const v = side
+        .multiplyScalar(0.52 + Math.random())
+        .addScaledVector(axis, 0.32 + Math.random() * 0.54)
+      v.y += 0.21
+      v.multiplyScalar((cloth ? 0.63 : 1) * (0.72 + Math.random() * 1.14) * force)
+      if (start.y - floor < 0.24) v.y = Math.abs(v.y)
+      const r = 0.0016 + 0.0039 * Math.random() ** 2
+      this.flying.push({ p: start.clone(), v, r })
+    }
+  }
+  stain(p, r, v) {
     if (this.spots.count === MAX_SPOTS) return
     const t = this.temp
     t.position.set(p.x, ground(p.x, p.z) + 0.0045, p.z)
-    t.rotation.set(-Math.PI / 2, 0, Math.random() * 6.28)
-    t.scale.set(r * 12, r * 9, 1)
+    const lateral = Math.hypot(v.x, v.z)
+    const stretch = Math.min(2.4, 1 + lateral / Math.max(0.7, Math.abs(v.y)))
+    t.rotation.set(-Math.PI / 2, 0, -Math.atan2(v.z, v.x) + 0.33 * (Math.random() - 0.5))
+    t.scale.set(r * (8 + Math.random() * 4) * stretch, r * (7 + Math.random() * 3), 1)
+    this.spots.setColorAt(this.cursor, new T.Color().setScalar(0.64 + Math.random() * 0.62))
+    this.spots.instanceColor.needsUpdate = true
     t.updateMatrix()
     this.spots.setMatrixAt(this.cursor, t.matrix)
     this.spots.instanceMatrix.needsUpdate = true
@@ -84,7 +108,7 @@ export class Drops {
   }
   tick(dt) {
     for (const m of this.npc.trauma.marks) {
-      if (m.stage < 3 || m.age > 10) continue
+      if (m.stage < 3 || m.age > (m.cloth ? 4 : 10)) continue
       const { bone, inv } = this.transforms.get(m.bone)
       const frame = new T.Matrix4().multiplyMatrices(bone.matrixWorld, inv)
       const n = m.normal
@@ -106,7 +130,7 @@ export class Drops {
       const v = normal.multiplyScalar(0.16 + Math.random() * 0.24)
       v.x += (Math.random() - 0.5) * 0.24
       v.z += (Math.random() - 0.5) * 0.24
-      this.flying.push({ p, v, r: (m.stage === 4 ? 0.007 : 0.005) * (0.82 + Math.random() * 0.58) })
+      this.flying.push({ p, v, r: (m.stage === 4 ? 0.005 : 0.003) * (0.82 + Math.random() * 0.58) })
     }
     const t = this.temp
     let count = 0
@@ -115,12 +139,12 @@ export class Drops {
       v.y -= 9.81 * dt
       p.addScaledVector(v, dt)
       if (p.y <= ground(p.x, p.z) + r) {
-        this.stain(p, r)
+        this.stain(p, r, v)
         this.flying.splice(i, 1)
         continue
       }
       t.position.copy(p)
-      t.rotation.set(0, 0, 0)
+      t.quaternion.setFromUnitVectors(down, v.clone().normalize())
       t.scale.set(r, r * (1 + Math.min(1.7, Math.abs(v.y) * 0.45)), r)
       t.updateMatrix()
       this.particles.setMatrixAt(count++, t.matrix)

@@ -108,6 +108,7 @@ export class FallGrip {
   find() {
     let best = 0.61
     for (const arm of this.arms) {
+      if (this.npc.health.arms[arm.side]) continue
       const palm = vec(arm.hand.worldCom())
       const shoulder = vec(arm.upper.translation())
       for (const p of [...this.npc.supports, ...this.npc.props]) {

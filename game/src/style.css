@@ -519,33 +519,32 @@ input {
   display: none;
 }
 #health {
-  width: min(840px, 95vw);
+  width: min(94vw, 63dvh);
+  max-height: 96dvh;
+  padding: 0;
+  background: #000;
+  border-color: #303741;
+  border-radius: 14px;
+  overflow: hidden;
 }
-#chart {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(208px, 1fr));
-  gap: 14px;
-  font-size: 13px;
+#health button {
+  z-index: 2;
+  color: #c4c7cd;
+  background: #14151b;
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 34px;
+  height: 34px;
+  font-size: 23px;
 }
-#chart section {
-  background: #121819;
-  padding: 10px;
-  border-radius: 10px;
-}
-#chart h4 {
-  margin: 5px 0 10px;
-  color: #ffca56;
-}
-#chart div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 0;
-  border-bottom: 1px solid #ffffff14;
-}
-#chart strong {
-  color: #8edfc8;
-  text-align: right;
+#chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2/3;
+  cursor: zoom-in;
+  transition: transform 0.19s ease;
 }
 #modes button {
   display: inline-flex;

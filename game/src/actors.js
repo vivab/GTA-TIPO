@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { pick } from './impact.js'
-import { status } from './health.js'
+import { anatomy } from './anatomy.js'
 import { $ } from './input.js'
 const V = T.Vector3
 export function copyRig(model, hostile) {
@@ -15,18 +15,19 @@ export function copyRig(model, hostile) {
   return rig
 }
 export function fight(a, actors, dt) {
-  if (!a.hostile) return
   a.cool -= dt
+  if (!a.hostile) return
   a.enemy = a.attackPoint = null
   a.bend = 0
-  if (a.phase !== 'idle') {
+  a.attackSide = a.health.arms._r ? '_l' : '_r'
+  if (a.phase !== 'idle' || a.health.arms[a.attackSide]) {
     a.swingTime = 0
     return
   }
   let nearest = Infinity,
     target
   for (const n of actors) {
-    if (n.hostile || n.health.dead) continue
+    if (n.hostile || n.health.dead || n.trauma.sleep > 0) continue
     const aim = n.b.spine_03.getWorldPosition(new V())
     const dist = aim.clone().sub(a.root.position).setY(0).length()
     if (dist < nearest) {
@@ -52,7 +53,7 @@ export function fight(a, actors, dt) {
   a.attackPoint = a.enemy
   a.swingTime -= dt
   if (a.swingTime > 0.26 || a.swingTime + dt <= 0.26) return
-  const origin = a.b.upperarm_r.getWorldPosition(new V())
+  const origin = a.b['upperarm' + a.attackSide].getWorldPosition(new V())
   const dir = a.enemy.clone().sub(origin).normalize()
   const hit = pick(target.root, origin, dir, 1.55)
   if (!hit) return
@@ -68,7 +69,7 @@ export function fight(a, actors, dt) {
       !a.body.parts.some((p) => p.col.handle === c.handle) &&
       !target.body.parts.some((p) => p.col.handle === c.handle),
   )
-  if (!blocked) target.strike(hit, dir, 0.8)
+  if (!blocked) target.strike(hit, dir, 0.8 * a.state.strength)
 }
 export function scanner(camera) {
   const tool = new T.Group()
@@ -102,38 +103,16 @@ export function scanner(camera) {
   return tool
 }
 export function report(n) {
-  const h = n.health,
-    s = n.state
-  const pulse = h.dead ? 0 : Math.round(71 + s.stress * 38 + s.pain * 24 + h.total * 0.75)
-  const oxygen = h.dead ? 0 : Math.round(Math.max(0, 99 - h.organs['Лёгкие'] * 0.43 - h.total * 0.52))
-  const values = [
-    ['Шанс выживания', h.chance + '%'],
-    ['Кровь', Math.round(h.blood) + '%'],
-    ['Пульс', pulse + ' уд/мин'],
-    ['Кислород', oxygen + '%'],
-    ['Дыхание', h.dead ? '0' : Math.round(14 + 12 * s.stress + h.total * 0.3) + '/мин'],
-    ['Сознание', Math.round(s.consciousness * 100) + '%'],
-    ['Боль', Math.round(s.pain * 100) + '%'],
-    [
-      'Опора на ноги',
-      h.dead || h.prone ? 'Нет' : h.sit ? 'Только сидя' : h.left + h.right >= 3 ? 'Слабая' : 'Есть',
-    ],
-  ]
-  const rows = values.map(([k, v]) => '<div>' + k + '<strong>' + v + '</strong></div>').join('')
-  const organs = Object.entries(h.organs)
-    .map(([k, v]) => '<div>' + k + '<strong>' + Math.min(100, Math.round(v)) + '%</strong></div>')
-    .join('')
-  const injuries = [...n.trauma.regions.values()]
-    .map(({ label, event }) => '<div>' + label + '<strong>' + event + '</strong></div>')
-    .join('')
-  $('patient').textContent = (n.hostile ? 'Агрессор' : 'NPC') + ' №' + n.id + ' · ' + status(n)
-  $('chart').innerHTML =
-    '<section>' +
-    rows +
-    '</section><section><h4>Повреждение органов</h4>' +
-    organs +
-    '</section><section><h4>Участки тела</h4>' +
-    (injuries || 'Нет повреждений') +
-    '</section>'
+  $('chart').innerHTML = anatomy(n)
+  const view = $('chart').querySelector('svg')
+  view.onclick = (e) => {
+    if (view.style.transform) {
+      view.style.transform = ''
+      return
+    }
+    const rect = view.getBoundingClientRect()
+    view.style.transformOrigin = e.clientX - rect.left + 'px ' + (e.clientY - rect.top) + 'px'
+    view.style.transform = 'scale(2.35)'
+  }
   $('health').showModal()
 }

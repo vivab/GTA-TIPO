@@ -1,19 +1,31 @@
 import { isHead } from './impact.js'
+const capacity = 152
 const leg = /^(thigh|shin|foot)/
 export function assess(t) {
   let total = 0,
     left = 0,
     right = 0,
     loss = 0
+  const fractures = new Set()
+  let cranial = 0
+  const arms = { _l: false, _r: false },
+    legs = { _l: false, _r: false }
   const organs = { Мозг: 0, Сердце: 0, Лёгкие: 0, Печень: 0, Желудок: 0, Почки: 0 }
   for (const [key, { load, zone, stage }] of t.regions) {
     const head = isHead(zone)
+    if (head) cranial += load * (['forehead', 'skull', 'brow'].includes(zone) ? 1 : 0.38)
+    if (load >= 24 && /^(arm|forearm|hand|thigh|shin|foot)$/.test(zone)) {
+      fractures.add(key)
+      const side = key.slice(-2)
+      if (leg.test(zone)) legs[side] = true
+      else arms[side] = true
+    }
     total += load * (head ? 1.05 : leg.test(zone) ? 0.76 : /arm|hand/.test(zone) ? 0.56 : 1)
     if (leg.test(zone)) {
       if (key.endsWith('_l')) left += load
       else right += load
     }
-    if (stage >= 3) loss += (load - 2) * 1.6
+    if (stage >= 3) loss += (load - 2) * 0.44
     if (head) organs['Мозг'] += load * 3
     if (zone === 'chest') {
       organs['Сердце'] += load * 2
@@ -25,10 +37,17 @@ export function assess(t) {
     }
     if (zone === 'back') organs['Почки'] += load * 3
   }
-  const dead = total >= 38,
-    prone = total >= 24 || Math.min(left, right) > 8,
-    sit = total >= 15 || left + right >= 10
+  if (cranial >= 34) {
+    fractures.add('skull')
+    organs['Мозг'] = Math.max(95, organs['Мозг'])
+  }
+  const dead = total >= capacity,
+    prone = (legs._l && legs._r) || total >= 96 || Math.min(left, right) > 32,
+    sit = legs._l || legs._r || total >= 60 || left + right >= 40
   return {
+    fractures,
+    arms,
+    legs,
     total,
     left,
     right,
@@ -37,7 +56,7 @@ export function assess(t) {
     prone,
     sit,
     blood: Math.max(28, 100 - loss),
-    chance: dead ? 0 : Math.ceil(100 * (1 - (total / 38) ** 1.7)),
+    chance: dead ? 0 : Math.ceil(100 * (1 - (total / capacity) ** 1.7)),
   }
 }
 export function status(n) {
