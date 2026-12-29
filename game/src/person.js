@@ -69,6 +69,7 @@ export class Person {
   }
   reset() {
     this.trauma.clear()
+    this.blood?.reset()
     this.health = assess(this.trauma)
     this.stance = new Stance()
     this.attackPoint = null
@@ -80,11 +81,13 @@ export class Person {
     this.grabbed = false
     this.seatPause = 0
     this.combo = 0
-    this.target = null
+    this.target = this.route = null
     this.neighbours = []
     this.spaceBlocked = false
     this.care = null
     this.counterTime = 0
+    this.counter = null
+    this.counterPose = null
     this.defending = false
     this.recovering = 0
     this.skin.update(this.trauma, 0.11, 0)
@@ -284,6 +287,8 @@ export class Person {
     }
     this.face()
     if (this.phase === 'fall') {
+      // Grounded characters can catch their breath between counters.
+      s.stamina = Math.min(1, s.stamina + dt * 0.064)
       // Don't start an animated recovery while the physical torso is still rolling.
       const settled = [this.body.parts[0], this.body.parts[3]].every(
         ({ body }) =>
@@ -320,7 +325,14 @@ export class Person {
         injury.sleep === 0 &&
         s.consciousness > 0.32 &&
         this.age > 2.1 + (1 - s.consciousness) * 2.5 &&
-        this.settleTime >= 0.13
+        (this.settleTime >= 0.13 ||
+          (this.age > 5.5 &&
+            !this.grip.current &&
+            [this.body.parts[0], this.body.parts[3]].every(
+              ({ body }) =>
+                new V().copy(body.linvel()).length() < 1.25 &&
+                new V().copy(body.angvel()).length() < 4.5,
+            )))
       ) {
         this.beginRecovery()
       } else return
@@ -330,6 +342,7 @@ export class Person {
     const to = player.clone().sub(r.position).setY(0),
       d = react ? to.length() : Infinity
     const focus =
+      this.counterPose?.point ||
       this.enemy ||
       (react ? (this.soundTime > 0 ? this.sound : player) : r.localToWorld(new V(0, 1.63, 3)))
     const diff = focus.clone().sub(r.position)
@@ -338,7 +351,8 @@ export class Person {
     if (this.phase !== 'rise' && this.phase !== 'sit' && Math.abs(turn) > 0.43)
       r.rotation.y += clamp(turn, -1.75, 1.75) * dt * 1.6
     const goal = this.goal.setScalar(0)
-    if (this.phase === 'stumble' && this.age > 0.8 && injury.airway <= 0.4) this.phase = 'idle'
+    const regain = this.hostile || this.friendly ? 0.42 + 0.28 * s.fatigue : 0.8
+    if (this.phase === 'stumble' && this.age > regain && injury.airway <= 0.4) this.phase = 'idle'
     this.stance.update(this, dt)
     if (this.enemy && this.phase === 'idle') {
       const delta = this.enemy.clone().sub(r.position).setY(0)
@@ -346,7 +360,9 @@ export class Person {
       delta.normalize()
       const spacing = this.enemy.y - r.position.y < 0.72 ? 0.59 : 0.67
       goal.copy(delta).multiplyScalar(clamp((range - spacing) * 4, -0.78, 1.56))
-      if (range < 1.7) {
+      if (this.route?.turn > 0) {
+        goal.multiplyScalar(0.24).addScaledVector(new V(delta.z, 0, -delta.x), this.route.side * 1.36)
+      } else if (range < 1.7) {
         const cross = this.stance.hop ? this.stance.side * 0.78 : this.stance.slip * 3.1
         goal.addScaledVector(new V(delta.z, 0, -delta.x), cross)
       }
@@ -704,6 +720,14 @@ export class Person {
         const guard = pos(b.head).add(new V(k * 0.12, 0, 0.22).applyAxisAngle(Y, r.rotation.y))
         reach(a, e, hand, guard, new V(k, -1, 0).applyAxisAngle(Y, r.rotation.y))
       }
+      if (sitting && !weak && this.counterPose?.side === '_' + side) {
+        const { point, weight } = this.counterPose
+        const aq = a.quaternion.clone(),
+          eq = e.quaternion.clone()
+        reach(a, e, hand, point, new V(k, -0.6, 0.1).applyAxisAngle(Y, r.rotation.y))
+        a.quaternion.slerp(aq, 1 - weight)
+        e.quaternion.slerp(eq, 1 - weight)
+      }
       if (weak) {
         a.rotation.set(0.16, 0.05 * k, -0.23 * k)
         e.rotation.set(0.21, 0, -0.05 * k)
@@ -725,7 +749,11 @@ export class Person {
             0,
             -k * (i === 0 ? 0.04 : 0.13 + i * 0.027 + s.stress * 0.25 + 0.045 * Math.sin(t * 2 + i)),
           )
-          if (!weak && support.weight < 0.2) finger.quaternion.slerp(this.closed[finger.name], weight)
+          if (!weak && support.weight < 0.2)
+            finger.quaternion.slerp(
+              this.closed[finger.name],
+              this.counterPose?.side === '_' + side ? this.counterPose.weight : weight,
+            )
         }
       }
     }

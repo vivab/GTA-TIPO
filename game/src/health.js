@@ -37,7 +37,7 @@ export function assess(t) {
   const organs = { Мозг: 0, Сердце: 0, Лёгкие: 0, Печень: 0, Желудок: 0, Почки: 0 }
   for (const [key, { load, blunt = load, zone, stage }] of t.regions) {
     const head = isHead(zone)
-    if (head) cranial += blunt * (['forehead', 'skull', 'brow'].includes(zone) ? 1 : 0.38)
+    if (head) cranial += blunt * (['forehead', 'occiput', 'skull', 'brow'].includes(zone) ? 1 : 0.38)
     if (blunt >= 24 && /^(arm|forearm|hand|thigh|shin|foot)$/.test(zone)) {
       fractures.add(key)
       const side = key.slice(-2)
@@ -59,7 +59,7 @@ export function assess(t) {
       organs['Печень'] += load * 3
       organs['Желудок'] += load * 4
     }
-    if (zone === 'back') organs['Почки'] += load * 3
+    if (zone === 'back' || zone === 'lumbar') organs['Почки'] += load * 3
   }
   if (cranial >= 34) {
     fractures.add('skull')

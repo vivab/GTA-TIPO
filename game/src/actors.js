@@ -41,11 +41,33 @@ export function fight(a, actors, dt, player = null) {
     const protect = a.friendly && player?.enabled && n.target === player
     consider(n, n.b.spine_03.getWorldPosition(new V()), protect ? -25 : 0)
   }
-  if (a.target !== target) a.swingTime = 0
+  if (a.target !== target) {
+    a.swingTime = 0
+    a.route = null
+  }
   a.target = target
   if (!target) {
     a.swingTime = 0
     return
+  }
+  // Track actual progress towards the target. An animation root can
+  // advance against a crate while the simulated pelvis stays put.
+  const hip = a.body.parts[0].body.worldCom()
+  const distanceToGoal = Math.hypot(hip.x - a.enemy.x, hip.z - a.enemy.z)
+  const route = (a.route ??= {
+    distance: distanceToGoal,
+    watch: 0,
+    turn: 0,
+    side: (a.id || 1) % 2 ? 1 : -1,
+  })
+  route.turn = Math.max(0, route.turn - dt)
+  if (distanceToGoal < 0.94 || route.turn > 0 || distanceToGoal < route.distance - 0.13) {
+    route.distance = distanceToGoal
+    route.watch = 0
+  } else if ((route.watch += dt) > 0.92) {
+    route.watch = 0
+    route.turn = 1.05
+    route.side *= -1
   }
   const low = a.enemy.y - a.root.position.y < 0.76
   a.bend = Math.max(0, 1 - (a.enemy.y - a.root.position.y)) * Math.max(0, 2 - nearest)
@@ -89,7 +111,10 @@ export function fight(a, actors, dt, player = null) {
         }
       : null
     : pick(target.root, origin, dir, 0.87)
-  if (!hit) return
+  if (!hit) {
+    if (low && a.combo % 2 === 0) route.turn = 0.52
+    return
+  }
   const blocked = a.body.world.castRay(
     new a.body.R.Ray(origin, dir),
     hit.distance,
@@ -102,6 +127,7 @@ export function fight(a, actors, dt, player = null) {
       !a.body.parts.some((p) => p.col.handle === c.handle) &&
       (atPlayer || !target.body.parts.some((p) => p.col.handle === c.handle)),
   )
+  if (blocked) route.turn = 0.76
   if (!blocked) {
     a.state.stamina = Math.max(0, a.state.stamina - 0.067)
     target.strike(hit, dir, (a.swingLength > 0.49 ? 0.92 : 0.65) * a.state.strength)

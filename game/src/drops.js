@@ -1,3 +1,4 @@
+import { StainField } from './stain-field.js'
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { ground } from './room.js'
@@ -15,7 +16,9 @@ function spatter() {
       const u = (x / n) * 2 - 1,
         v = (y / n) * 2 - 1,
         a = Math.atan2(v, u)
-      const r = Math.hypot(u, v) * (1 + 0.065 * Math.sin(7 * a) + 0.074 * Math.sin(11 * a + 0.5))
+      const r =
+        Math.hypot(u, v * (1 + 0.26 * u)) *
+        (1 + 0.065 * Math.sin(7 * a) + 0.074 * Math.sin(11 * a + 0.5))
       let f = 1 - T.MathUtils.smoothstep(r, 0.48, 0.54)
       for (let i = 0; i < 13; i++) {
         const radius = 0.56 + 0.32 * Math.abs(Math.sin(i * 107))
@@ -36,6 +39,7 @@ function spatter() {
 export class Drops {
   constructor(scene, npc) {
     this.npc = npc
+    this.scene = scene
     const skeleton = npc.root.getObjectByName('Skin').skeleton
     this.transforms = new Map(
       skeleton.bones.map((b, i) => [b.name, { bone: b, inv: skeleton.boneInverses[i] }]),
@@ -77,6 +81,10 @@ export class Drops {
   }
   reset() {
     for (const t of this.teeth) t.mesh.visible = false
+    this.deadTime = 0
+    this.npc.trauma.bloodOpacity = 1
+    this.field?.reset()
+    this.spots.material.opacity = 1
     this.flying = []
     this.spots.count = this.particles.count = this.cursor = 0
   }
@@ -112,7 +120,7 @@ export class Drops {
   }
   splash(hit, dir) {
     const stage = hit.mark?.stage ?? hit.stage
-    if (stage < 3 || hit.mark?.delay > 0 || ['Hair', 'Shoes'].includes(hit.surface)) return
+    if (stage < 3 || hit.mark?.delay > 0 || hit.surface === 'Shoes') return
     const force = Math.min(
       1,
       (hit.sharp ? 0.81 : 0.51) + hit.charge * 0.48 + (hit.severity || 0) * 0.014,
@@ -139,13 +147,17 @@ export class Drops {
     }
   }
   stain(p, r, v) {
-    if (this.spots.count === MAX_SPOTS) return
+    if (this.spots.count === MAX_SPOTS) {
+      this.field ??= new StainField(this.scene)
+      this.field.stamp(p, r)
+      return
+    }
     const t = this.temp
     t.position.set(p.x, ground(p.x, p.z) + 0.0045, p.z)
     const lateral = Math.hypot(v.x, v.z)
     const stretch = Math.min(2.4, 1 + lateral / Math.max(0.7, Math.abs(v.y)))
     t.rotation.set(-Math.PI / 2, 0, -Math.atan2(v.z, v.x) + 0.33 * (Math.random() - 0.5))
-    t.scale.set(r * (10 + Math.random() * 5) * stretch, r * (9 + Math.random() * 4), 1)
+    t.scale.set(r * (6 + Math.random() * 9) * stretch, r * (5 + Math.random() * 6), 1)
     this.spots.setColorAt(this.cursor, new T.Color().setScalar(0.64 + Math.random() * 0.62))
     this.spots.instanceColor.needsUpdate = true
     t.updateMatrix()
@@ -173,9 +185,21 @@ export class Drops {
         }
       }
     }
+    if (this.npc.health.dead) this.deadTime += dt
+    const opacity = 1 - T.MathUtils.smoothstep(this.deadTime, 115, 120)
+    this.npc.trauma.bloodOpacity = opacity
+    this.field?.tick(dt, opacity)
+    if (this.deadTime >= 120) {
+      if (this.spots.count) this.field?.reset()
+      this.spots.count = this.particles.count = this.flying.length = 0
+      return
+    }
+    this.spots.material.opacity = opacity
     for (const m of this.npc.trauma.marks) {
       const duration = m.sharp ? 70 : m.stage === 4 ? 54 : m.cloth ? 25 : 34
-      if (m.stage < 3 || m.delay > 0 || m.fresh > duration) continue
+      if (m.stage < 3 || m.delay > 0) continue
+      const aged = Math.min(1, m.fresh / duration)
+      const residual = 1 - 0.78 * Math.min(1, this.deadTime / 115)
       const { bone, inv } = this.transforms.get(m.bone)
       const frame = new T.Matrix4().multiplyMatrices(bone.matrixWorld, inv)
       const n = m.normal
@@ -203,13 +227,13 @@ export class Drops {
       if (m.bleedIn > 0 || this.flying.length >= MAX_DROPS) continue
       const interval = m.sharp ? 0.36 : m.stage === 4 ? 0.5 : 0.68
       m.bleedIn =
-        interval *
-        (1 + 7 * (m.fresh / duration) ** 1.4) *
+        ((interval * (1 + 2.45 * aged ** 1.4)) / residual) *
         (m.cloth ? 1.55 : 1) *
         (0.73 + Math.random() * 0.54)
       const normal = n.clone().transformDirection(frame)
       const p = m.center.clone().applyMatrix4(frame).addScaledVector(normal, 0.01)
-      const speed = (m.sharp ? 1.8 : 1.15) * (1 - (0.55 * m.fresh) / duration)
+      const speed = (m.sharp ? 1.8 : 1.15) * (1 - 0.55 * aged) * residual
+      normal.y -= aged * 0.55
       this.spray(p, normal, pressing ? 2 : m.sharp ? 6 : 4, speed, 1.38, 0.85)
     }
     const t = this.temp

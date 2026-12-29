@@ -392,7 +392,6 @@ async function start() {
         npc.reset()
         if (knife.equipped) knife.equip(true)
         fist.reset()
-        npc.blood.reset()
         pending = null
         $('history').replaceChildren()
         $('result').textContent = ''
@@ -526,7 +525,7 @@ async function start() {
     for (const n of actors) if (n.hostile) fight(n, actors, dt, player)
     for (const n of actors) {
       if (!n.hostile) fight(n, actors, dt, player)
-      defend(n, actors, dt)
+      defend(n, actors, dt, player)
       n.tick(dt, c, player.enabled)
     }
     world.step()

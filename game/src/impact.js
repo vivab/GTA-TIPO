@@ -12,7 +12,9 @@ const labels = {
   lips: 'Губы',
   teeth: 'Зубы',
   neck: 'Шея',
-  skull: 'Голова',
+  skull: 'Темя',
+  occiput: 'Затылок',
+  lumbar: 'Поясница',
   chest: 'Грудная клетка',
   back: 'Спина',
   belly: 'Живот',
@@ -25,7 +27,19 @@ const labels = {
   foot: ['Левая стопа', 'Правая стопа'],
 }
 export const isHead = (zone) =>
-  ['eye', 'ear', 'brow', 'forehead', 'cheek', 'nose', 'jaw', 'lips', 'teeth', 'skull'].includes(zone)
+  [
+    'eye',
+    'ear',
+    'brow',
+    'forehead',
+    'cheek',
+    'nose',
+    'jaw',
+    'lips',
+    'teeth',
+    'occiput',
+    'skull',
+  ].includes(zone)
 const pieces = ['Skin', 'Sport', 'Hair', 'Eyes', 'Teeth', 'Shoes', 'Brows', 'Lashes']
 // All landmarks are in metres in actor.glb's undeformed (bind) space.
 export function identify(point, surface = 'Skin') {
@@ -36,10 +50,10 @@ export function identify(point, surface = 'Skin') {
   if (surface === 'Eyes' || surface === 'Lashes') zone = 'eye'
   else if (surface === 'Brows') zone = 'brow'
   else if (surface === 'Teeth') zone = 'teeth'
-  else if (surface === 'Hair') zone = 'skull'
+  else if (surface === 'Hair') zone = z < 0.006 ? 'occiput' : 'skull'
   else if (y >= 1.553) {
     if (x > 0.068 && y < 1.702 && y > 1.608 && z < 0.075 && z > -0.012) zone = 'ear'
-    else if (z < 0.065) zone = y < 1.59 ? 'neck' : 'skull'
+    else if (z < 0.065) zone = y < 1.59 ? 'neck' : z < 0.006 ? 'occiput' : 'skull'
     else if (y > 1.696) zone = 'forehead'
     else if (y > 1.679 && x > 0.011 && x < 0.062) zone = 'brow'
     else if (((x - 0.03) / 0.02) ** 2 + ((y - 1.672) / 0.012) ** 2 < 1.04) zone = 'eye'
@@ -53,7 +67,7 @@ export function identify(point, surface = 'Skin') {
   else if (x > 0.333) zone = 'forearm'
   else if (x > 0.193 && y > 1.06) zone = 'arm'
   else if (y > 1.21) zone = z > 0 ? 'chest' : 'back'
-  else if (y > 1.02) zone = 'belly'
+  else if (y > 1.02) zone = z < 0 ? 'lumbar' : 'belly'
   else if (y > 0.889) zone = 'hip'
   else if (y > 0.53) zone = 'thigh'
   else if (y > 0.122) zone = 'shin'
@@ -63,9 +77,14 @@ export function identify(point, surface = 'Skin') {
   if (isHead(zone)) bone = 'head'
   else if (pair) bone = ({ arm: 'upperarm', forearm: 'lowerarm', shin: 'calf' }[zone] || zone) + side
   else
-    bone = { neck: 'neck_01', belly: 'spine_02', hip: 'pelvis', chest: 'spine_03', back: 'spine_03' }[
-      zone
-    ]
+    bone = {
+      neck: 'neck_01',
+      belly: 'spine_02',
+      lumbar: 'spine_02',
+      hip: 'pelvis',
+      chest: 'spine_03',
+      back: 'spine_03',
+    }[zone]
   return {
     zone,
     key: zone + (pair ? side : ''),
@@ -169,6 +188,7 @@ export class Trauma {
   clear() {
     this.regions = new Map()
     this.marks = []
+    this.bloodOpacity = 1
     this.shock = 0
     this.down = null
     this.sleep = 0
@@ -233,7 +253,7 @@ export class Trauma {
     const load = (previous?.load || 0) + amount
     const blunt = (previous?.blunt ?? previous?.load ?? 0) + (sharp ? 0 : amount)
     const stage = Math.min(4, Math.floor(load))
-    const covered = surface === 'Sport' || surface === 'Shoes' || surface === 'Hair'
+    const covered = surface === 'Sport' || surface === 'Shoes'
     let event = covered ? 'Ушиб' : stages[stage]
     let tooth = 0
     if (sharp) event = covered ? 'Надрез' : 'Порез'
@@ -296,7 +316,7 @@ export class Trauma {
       state.consciousness = 0
       state.balance = 0
     } else if (state.balance < 0.24 && this.sleep === 0) this.down = 'kd'
-    if (!covered || surface === 'Sport') {
+    if (surface !== 'Shoes') {
       const location = point.clone()
       if (zone === 'eye') {
         location.y = 1.665
@@ -309,9 +329,10 @@ export class Trauma {
       }
       // Never move or evict an older wound. Hits very close to its centre deepen it.
       const cloth = surface === 'Sport'
+      const layer = cloth ? 'Sport' : surface === 'Hair' ? 'Hair' : 'Skin'
       const old = this.marks.find(
         (m) =>
-          m.key === key && m.cloth === cloth && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
+          m.key === key && m.layer === layer && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
       )
       // Fabric damage is local, independent of wear elsewhere in the same region.
       const wear = (old?.wear || 0) + (sharp ? 6 : Math.min(2.4, amount))
@@ -336,9 +357,10 @@ export class Trauma {
         this.last.mark = old
         return this.last
       }
-      if (this.marks.length === maxMarks) return this.last
+      if (this.marks.filter((m) => m.layer === layer).length >= maxMarks) return this.last
       this.last.mark = {
         center: location,
+        layer,
         cloth: surface === 'Sport',
         key,
         zone,

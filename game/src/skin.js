@@ -44,6 +44,7 @@ uniform vec4 marks[${maxMarks}];
 uniform vec4 woundFrame[${maxMarks}];
 uniform vec4 woundData[${maxMarks}];
 uniform int markCount;
+uniform float bloodOpacity;
 `
 // Local surface coordinates keep the discolouration continuous over UV seams.
 const colour = `
@@ -76,6 +77,20 @@ for(int i=0;i<markCount;i++){
   vec2 local=vec2(dot(q,axis),dot(q,vec2(-axis.y,axis.x)));
   float dist=length(local*vec2(.86,1.19+.44*variant))+.21*(medium.x-.5)+.34*blotch;
   float time=abs(meta.z);
+  #ifdef SCALP
+  // Matted hair is darker between clumps, with a wet highlight along the part.
+  float part=abs(local.y+.1*blotch+.045*sin(local.x*7.));
+  float clumps=smoothstep(.22,.78,medium.r+.35*(fine.r-.5));
+  float track=(1.-smoothstep(.0,.13+.07*clumps,part))*(1.-smoothstep(.25,sharp?1.44:.74,abs(local.x)));
+  float matt=(1.-smoothstep(.04,1.05,dist))*edge;
+  diffuseColor.rgb*=1.-.52*matt;
+  if(stage>1.5){
+    float wet=clamp(track*edge+matt*clumps*.82,0.,1.)*bloodOpacity;
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.11,.006,.007),wet);
+    skinWet=max(skinWet,wet);
+  }
+  continue;
+  #endif
   #ifdef FABRIC
   // Dry abrasion and frayed edges precede the wet layer.
   float scuff=edge*(1.-smoothstep(.14,1.05,dist));
@@ -89,9 +104,12 @@ for(int i=0;i<markCount;i++){
   float threads=smoothstep(.048,.108,slit)*(1.-smoothstep(.112,.21,slit));
   diffuseColor.rgb+=vec3(.19)*step(.63,fine.r)*threads*endFade*edge;
   if(stage<2.5||time<=.002)continue;
-  edge*=smoothstep(.0,2.4,time);
+  edge*=smoothstep(.0,2.4,time)*bloodOpacity;
   #else
-  float bruise=(1.-smoothstep(.09,1.2,dist))*edge*(sharp?.23:1.);
+  float rim=dist+.21*(medium.b-.5)+.086*sin(atan(local.y,local.x)*5.+variant*3.);
+  float bruise=(1.-smoothstep(.09,1.27,rim))*edge*(sharp?.23:1.);
+  float redness=(1.-smoothstep(.25,1.66,rim))*edge;
+  diffuseColor.rgb*=vec3(1.,1.-.23*redness,1.-.21*redness);
   vec3 tint=mix(vec3(.35,.07,.095),vec3(.112+.06*variant,.032,.069-.028*variant),smoothstep(.0,1.8,age)*.86);
   diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.83,.45,.37),bruise);
   diffuseColor.rgb=mix(diffuseColor.rgb,tint,bruise*(.58+.14*medium.g));
@@ -110,17 +128,24 @@ for(int i=0;i<markCount;i++){
   float wick=smoothstep(.0,7.,time);
   float fuzz=blotch*.46+.17*(medium.y-.5)+.07*(fine.x-.5);
   vec2 bias=vec2(sin(meta.w),-cos(meta.w));
-  float spread=length((q-bias*.16*wick)*vec2(.94,1.08))+fuzz;
+  vec2 fibre=vec2(dot(local,vec2(.92,.39)),dot(local,vec2(-.39,.92)));
+  float weave=.056*sin(fibre.y*83.+blotch*3.)+.026*sin(fibre.x*65.+3.*medium.g);
+  float wickEdge=.09*sin(atan(q.y,q.x)*7.+variant*10.)+.17*(medium.b-.5);
+  float spread=length(vec2(local.x*(sharp?.66:.83),local.y*1.29))+fuzz+weave+wickEdge;
+  spread=min(spread,length((q-bias*.39*wick)*vec2(1.09,.98))+fuzz+.15+weave);
   float radiusWet=.1+wick*(stage>3.5?.96:.63);
   float fabricStain=edge*(1.-smoothstep(radiusWet*.60,radiusWet+.18,spread));
   float flecks=step(.73,medium.r)*step(.56,fine.g)*edge*(1.-smoothstep(radiusWet,radiusWet+.61,spread));
   float wetCore=edge*(1.-smoothstep(.0,radiusWet*.72,spread));
+  diffuseColor.rgb*=1.-.36*edge*(1.-smoothstep(.06,.19,abs(spread-radiusWet*.81)));
   vec3 soaked=mix(diffuseColor.rgb*vec3(.35,.07,.08),vec3(.094,.002,.006),.58+.28*medium.g);
   diffuseColor.rgb=mix(diffuseColor.rgb,soaked,max(fabricStain,flecks));
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.17,.004,.006),wetCore*.66*(1.-seam));
   skinWet=max(skinWet,wetCore*.27*(1.-smoothstep(14.,42.,time)));
   #else
-  float cutWidth=sharp?.079:stage>3.5?.104:.061;
+  float cutWidth=(sharp?.087:stage>3.5?.104:.061)*(.67+.53*medium.b+.34*(fine.r-.5));
+  float raised=(1.-smoothstep(.0,.085,abs(abs(line)-cutWidth)))*(1.-smoothstep(.2,sharp?1.42:.72,abs(local.x)))*edge;
+  diffuseColor.rgb*=1.+raised*(line>.0?.2:-.38);
   float cut=(meta.z<0.&&stage<3.5?0.:1.)*(1.-smoothstep(cutWidth*.35,cutWidth,abs(line)))*(1.-smoothstep(.18,sharp?1.48:stage>3.5?.78:.49,abs(local.x)));
   vec2 downFlow=vec2(sin(meta.w),-cos(meta.w));
   vec2 flow=vec2(dot(q,vec2(-downFlow.y,downFlow.x)),dot(q,downFlow));
@@ -133,10 +158,13 @@ for(int i=0;i<markCount;i++){
   float second=(1.-smoothstep(.018,.075,fork))*smoothstep(-.07,.15,flow.y)*(1.-smoothstep(tail*.54,tail*.58+.04,flow.y));
   float specks=step(.73,medium.r)*step(.68,fine.g)*(1.-smoothstep(.85,2.52,dist));
   float halo=(1.-smoothstep(.02,.39,abs(line)))*(1.-smoothstep(.4,.86,dist));
-  float blood=clamp(max(cut,drip)+.8*specks+.53*scratch+.38*halo+second*(.38+.35*variant),0.,1.)*edge;
+  float run=clamp(drip+second*(.38+.35*variant),0.,1.);
+  float blood=clamp(max(cut,run)+.8*specks+.53*scratch+.38*halo,0.,1.)*edge*bloodOpacity;
   vec3 red=mix(vec3(.235,.003,.006),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
-  skinWet=max(skinWet,blood*(1.-smoothstep(21.,52.,time)));
+  diffuseColor.rgb*=1.-.53*cut*edge;
+  float sheen=.64+.24*sin(time*3.1-flow.y*5.+variant)*run;
+  skinWet=max(skinWet,blood*sheen);
   #endif
 }`
 
@@ -144,13 +172,16 @@ export class Skin {
   constructor(model) {
     this.shapes = []
     const arrays = () => ({ value: Array.from({ length: maxMarks }, () => new T.Vector4()) })
-    this.uniforms = {
+    const layer = () => ({
       marks: arrays(),
       woundFrame: arrays(),
       woundData: arrays(),
       markCount: { value: 0 },
       skinNoise: { value: noise() },
-    }
+      bloodOpacity: { value: 1 },
+    })
+    this.layers = { Sport: layer(), Skin: layer(), Hair: layer() }
+    this.uniforms = this.layers.Sport
     this.chip = { value: 0 }
     this.missing = { value: 0 }
     model.traverse((o) => {
@@ -173,7 +204,7 @@ export class Skin {
           )
         }
       }
-      if (!['Skin', 'Sport', 'Teeth'].includes(mat.name)) return
+      if (!['Skin', 'Sport', 'Hair', 'Teeth'].includes(mat.name)) return
       mat.customProgramCacheKey = () => mat.name + '-damage'
       mat.onBeforeCompile = (shader) => {
         shader.vertexShader =
@@ -200,7 +231,7 @@ export class Skin {
             )
           return
         }
-        Object.assign(shader.uniforms, this.uniforms)
+        Object.assign(shader.uniforms, this.layers[mat.name])
         shader.vertexShader =
           defs +
           shader.vertexShader.replace(
@@ -221,7 +252,13 @@ export class Skin {
           shader.fragmentShader
             .replace(
               '#include <color_fragment>',
-              '#include <color_fragment>\n' + (mat.name === 'Sport' ? '#define FABRIC\n' : '') + colour,
+              '#include <color_fragment>\n' +
+                (mat.name === 'Sport'
+                  ? '#define FABRIC\n'
+                  : mat.name === 'Hair'
+                    ? '#define SCALP\n'
+                    : '') +
+                colour,
             )
             .replace(
               '#include <roughnessmap_fragment>',
@@ -242,10 +279,14 @@ export class Skin {
     })
   }
   update(trauma, blink, tension) {
-    const u = this.uniforms
-    u.markCount.value = trauma.marks.length
+    for (const u of Object.values(this.layers)) {
+      u.markCount.value = 0
+      u.bloodOpacity.value = trauma.bloodOpacity
+    }
     trauma.marks.forEach(
-      ({ center: p, width, stage, normal, age, zone, variant, sharp, flowAge, flowAngle }, i) => {
+      ({ center: p, width, stage, normal, age, zone, variant, sharp, flowAge, flowAngle, layer }) => {
+        const u = this.layers[layer]
+        const i = u.markCount.value++
         const n = normal
         u.marks.value[i].set(p.x, p.y, p.z, width)
         u.woundFrame.value[i].set(n.x, n.y, n.z, stage)

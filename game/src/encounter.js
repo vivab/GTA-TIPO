@@ -42,7 +42,13 @@ export class PlayerTarget {
     const previous = this.down
     const high = zone === 'forehead'
     this.trauma.record(
-      { zone, key: zone, point: new V(), normal: new V(0, 0, 1), surface: high ? 'Skin' : 'Sport' },
+      {
+        zone: zone.replace(/_[lr]$/, ''),
+        key: zone,
+        point: new V(),
+        normal: new V(0, 0, 1),
+        surface: high ? 'Skin' : 'Sport',
+      },
       power,
       this.state,
     )

@@ -44,20 +44,42 @@ export class Body {
         const joint = world.createImpulseJoint(jd, p.body, body, true)
         joint.setContactsEnabled(false)
         if (hinge) joint.setLimits(...hinge)
+        // Rapier JS exposes multi-axis stops on the raw joint set.
+        // RawJointAxis.AngX, AngY and AngZ are 3, 4 and 5 in Rapier 0.19.
+        if (
+          name.startsWith('spine') ||
+          name.startsWith('thigh') ||
+          name.startsWith('hand') ||
+          name.startsWith('foot') ||
+          name.startsWith('upperarm')
+        ) {
+          const leg = name.startsWith('thigh')
+          const back = name.startsWith('spine')
+          const x = name.startsWith('upperarm')
+            ? [-2.65, 1.0]
+            : leg
+              ? [-1.85, 0.44]
+              : back
+                ? [-0.16, limit[0]]
+                : [-limit[0], limit[0]]
+          const z = leg ? (name.endsWith('_l') ? [-0.32, 0.56] : [-0.56, 0.32]) : [-limit[2], limit[2]]
+          for (const [i, pair] of [x, [-limit[1], limit[1]], z].entries())
+            world.impulseJoints.raw.jointSetLimits(joint.handle, 3 + i, ...pair)
+        }
       }
       this.parts.push({ name, bone, parent: p, body, q, col, limit, mass, off })
     }
     add('pelvis', null, 12, [0.149, 0.093, 0.094], [0, 0, 0])
-    add('spine_01', 'pelvis', 5, [0.133, 0.033, 0.084], 'spine_02', [0.31, 0.25, 0.25])
-    add('spine_02', 'spine_01', 5, [0.135, 0.031, 0.081], 'spine_03', [0.3, 0.27, 0.25])
-    add('spine_03', 'spine_02', 17, [0.157, 0.143, 0.105], [0, 0.31, 0.053], [0.46, 0.38, 0.35])
+    add('spine_01', 'pelvis', 5, [0.133, 0.033, 0.084], 'spine_02', [0.22, 0.19, 0.16])
+    add('spine_02', 'spine_01', 5, [0.135, 0.031, 0.081], 'spine_03', [0.25, 0.21, 0.17])
+    add('spine_03', 'spine_02', 17, [0.157, 0.143, 0.105], [0, 0.31, 0.053], [0.28, 0.27, 0.19])
     add('neck_01', 'spine_03', 1.5, 0.053, 'head', [0.4, 0.48, 0.35])
     add('head', 'neck_01', 4.5, 0.099, [0, 0.081, 0.013], [0.74, 0.94, 0.46])
     for (const s of ['_l', '_r']) {
       add('upperarm' + s, 'spine_03', 2.4, 0.05, 'lowerarm' + s, [2.45, 1.19, 1.5])
       add('lowerarm' + s, 'upperarm' + s, 1.6, 0.044, 'hand' + s, null, [-2.35, 0.2])
       add('hand' + s, 'lowerarm' + s, 0.5, 0.04, [0, -0.153, 0.016], [0.89, 0.5, 0.58])
-      add('thigh' + s, 'pelvis', 8.3, 0.081, 'calf' + s, [1.45, 0.49, 0.59])
+      add('thigh' + s, 'pelvis', 8.3, 0.081, 'calf' + s, [1.76, 0.51, 0.55])
       add('calf' + s, 'thigh' + s, 3.5, 0.061, 'foot' + s, null, [-0.09, 2.4])
       add('foot' + s, 'calf' + s, 1.2, [0.057, 0.042, 0.127], [0, -0.092, 0.106], [0.65, 0.42, 0.3])
     }
@@ -158,7 +180,6 @@ export class Body {
       parent.body.applyTorqueImpulse(t.negate(), true)
     }
   }
-  // Project cervical joints into the parent frame after the contact solver.
   constrainNeck() {
     for (const { body, parent, limit } of this.parts.slice(4, 6)) {
       if (!body.isDynamic()) continue

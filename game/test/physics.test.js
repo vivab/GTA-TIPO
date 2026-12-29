@@ -1073,3 +1073,143 @@ test('same damage budget for player and NPC, long recovery for more damage, no m
   assert.equal(p.available, false)
   assert.ok(p.health.dead)
 })
+test('rear mesh hits distinguish occiput, back and lower back, including hair marks', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  const hits = [1.68, 1.34, 1.13].map((y) => pick(npc.root, new V(0.02, y, -1), new V(0, 0, 1)))
+  console.log(
+    'rear',
+    hits.map((h) => [h?.zone, h?.surface]),
+  )
+  assert.deepEqual(
+    hits.map((h) => h.zone),
+    ['occiput', 'back', 'lumbar'],
+  )
+  for (const h of hits) {
+    const result = npc.trauma.record({ ...h, weapon: 'knife' }, 0.9, npc.state)
+    assert.ok(result.mark && result.mark.stage >= 3)
+  }
+  npc.face()
+  assert.equal(npc.skin.layers.Sport.markCount.value, 2)
+  assert.equal(npc.skin.layers[hits[0].surface].markCount.value, 1)
+  assert.equal(npc.trauma.regions.size, 3)
+  world.free()
+})
+test('continuous flow beyond ten minutes and 1024 marks, clears two minutes after death', async () => {
+  const { npc, step, world } = await create()
+  const { Drops } = await import('../src/drops.js')
+  const blood = (npc.blood = new Drops(new Scene(), npc))
+  step(9)
+  const hit = pick(npc.root, new V(0.02, 1.68, -1), new V(0, 0, 1))
+  npc.trauma.record({ ...hit, weapon: 'knife' }, 1, npc.state)
+  const advance = (seconds) => {
+    let airborne = 0
+    for (let i = 0; i < seconds * 30; i++) {
+      npc.trauma.tick(1 / 30)
+      blood.tick(1 / 30)
+      airborne += blood.flying.length
+    }
+    return airborne
+  }
+  advance(600)
+  assert.ok(advance(8) > 0)
+  assert.equal(blood.spots.count, 1024)
+  assert.ok(blood.field.mesh.visible && blood.field.pixels.some((v) => v > 0))
+  npc.health.dead = true
+  advance(100)
+  assert.ok(advance(12) > 0)
+  assert.ok(blood.spots.count > 0)
+  advance(9)
+  assert.equal(blood.spots.count, 0)
+  assert.equal(blood.particles.count, 0)
+  assert.equal(npc.trauma.bloodOpacity, 0)
+  assert.ok(!blood.field.mesh.visible)
+  npc.reset()
+  assert.equal(blood.deadTime, 0)
+  assert.equal(npc.trauma.bloodOpacity, 1)
+  world.free()
+})
+test('seated NPC counters in reach, stops when unconscious and respects server switch', async () => {
+  const { npc, step, world } = await create()
+  const { defend } = await import('../src/defense.js')
+  const { fight } = await import('../src/actors.js')
+  const { PlayerTarget } = await import('../src/encounter.js')
+  step(20)
+  npc.hostile = true
+  npc.health.sit = true
+  npc.push(new V(0, 0, -1), 2.1)
+  step(300)
+  assert.equal(npc.phase, 'sit')
+  const player = new PlayerTarget(npc.root.localToWorld(new V(0.2, 1.47, 0.56)))
+  function run(count) {
+    for (let i = 0; i < count; i++) {
+      fight(npc, [npc], 1 / 60, player)
+      defend(npc, [npc], 1 / 60, player)
+      npc.tick(1 / 60, player.position, player.enabled)
+      world.step()
+      npc.sync()
+      player.step(1 / 60)
+    }
+  }
+  run(75)
+  assert.equal(player.hits, 0)
+  player.enabled = true
+  run(20)
+  assert.ok(npc.counterPose)
+  run(26)
+  assert.equal(player.hits, 1)
+  npc.trauma.sleep = 5
+  run(160)
+  assert.equal(player.hits, 1)
+  assert.equal(npc.counterTime, 0)
+  world.free()
+})
+test('hip abduction and forward fold remain bounded after repeated leg impulses', async () => {
+  const { npc, world, step } = await create()
+  step(25)
+  npc.push(new V(0.32, 0, -1), 2.2)
+  npc.trauma.sleep = 8
+  const hips = npc.body.parts.filter((p) => p.name.startsWith('thigh'))
+  const axis = (part, y) => new V(0, y, 0).applyQuaternion(part.body.rotation())
+  let spread = 0,
+    bend = 0
+  for (let i = 0; i < 300; i++) {
+    if (i % 34 === 0) {
+      hips.forEach((p, j) => p.body.applyTorqueImpulse(new V(0.12, 0.06, j ? -1.35 : 1.35), true))
+      npc.body.parts[3].body.applyTorqueImpulse(new V(2, 0.1, 0.3), true)
+    }
+    step(1)
+    const pelvis = npc.body.parts[0]
+    const lateral = new V(1, 0, 0).applyQuaternion(pelvis.body.rotation())
+    for (const p of hips) spread = Math.max(spread, Math.abs(axis(p, -1).dot(lateral)))
+    bend = Math.max(bend, axis(pelvis, 1).angleTo(axis(npc.body.parts[3], 1)))
+    assert.ok(pelvis.body.translation().y > 0)
+  }
+  console.log('max lateral component, torso bend', spread, bend)
+  assert.ok(spread < 0.81 && bend < 1.17)
+  world.free()
+})
+test('a blocked aggressor steps around a crate and resumes the pursuit', async () => {
+  const { npc, world, step } = await create()
+  const { PlayerTarget, planCrowd } = await import('../src/encounter.js')
+  const { fight } = await import('../src/actors.js')
+  npc.hostile = true
+  npc.id = 2
+  const player = new PlayerTarget(new V(0, 1.47, 3.8))
+  player.enabled = true
+  world.createCollider(R.ColliderDesc.cuboid(0.4, 0.55, 0.31).setTranslation(0, 0.55, 1.42))
+  step(5)
+  let detour = false
+  for (let i = 0; i < 560 && !player.hits; i++) {
+    planCrowd([npc], player)
+    fight(npc, [npc], 1 / 60, player)
+    if (npc.route?.turn > 0) detour = true
+    npc.tick(1 / 60, player.position, true)
+    world.step()
+    npc.sync()
+    player.step(1 / 60)
+  }
+  console.log('crate detour', npc.root.position.toArray(), player.hits)
+  assert.ok(detour && player.hits)
+  world.free()
+})
