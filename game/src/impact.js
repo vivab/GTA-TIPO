@@ -161,7 +161,7 @@ export function pick(model, origin, direction, limit = 1.8) {
 }
 
 export const stages = ['', 'Синяк', 'Ссадина', 'Кровотечение', 'Рассечение']
-export const maxMarks = 16
+export const maxMarks = 36
 export class Trauma {
   constructor() {
     this.clear()
@@ -210,7 +210,8 @@ export class Trauma {
     else if (zone === 'forehead' && stage === 1) event = 'Ушиб лба'
     else if (zone === 'neck' && stage === 1) event = 'Ушиб шеи'
     else if (zone === 'lips' && stage >= 3) event = 'Рассечена губа'
-    this.regions.set(key, { load, stage })
+    if (surface === 'Sport') event = ['', 'Ушиб', 'Потёртость', 'Кровь на ткани', 'Разрыв ткани'][stage]
+    this.regions.set(key, { load, stage, zone, label: hit.label, event })
     this.last = { ...hit, event, stage }
     if (!hit.source) this.wait = 0.255
     this.flinch = 1
@@ -234,7 +235,7 @@ export class Trauma {
       state.consciousness = 0
       state.balance = 0
     } else if (state.balance < 0.24 && this.sleep === 0) this.down = 'kd'
-    if (!covered) {
+    if (!covered || surface === 'Sport') {
       const location = point.clone()
       if (zone === 'eye') {
         location.y = 1.665
@@ -246,20 +247,21 @@ export class Trauma {
         location.z = 0.161
       }
       const i = this.marks.findIndex(
-        (m) => m.key === key && (zone === 'nose' || m.center.distanceTo(location) < 0.026),
+        (m) => m.key === key && (zone === 'nose' || m.center.distanceTo(location) < m.width),
       )
       const old = i >= 0 ? this.marks.splice(i, 1)[0] : null
-      if (this.marks.length === maxMarks) this.marks.shift()
+      if (this.marks.length === maxMarks) return this.last
       const width =
         (zone === 'teeth' || zone === 'lips' ? 0.013 : zone === 'nose' ? 0.017 : head ? 0.021 : 0.033) *
         (1 + 0.12 * stage)
       this.marks.push({
         center: location,
+        cloth: surface === 'Sport',
         key,
         zone,
         stage,
         age: 0,
-        width,
+        width: surface === 'Sport' ? width * 1.65 : width,
         normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : hit.normal.clone(),
         bone: hit.bone,
         flowAge: old?.flowAge || 0,

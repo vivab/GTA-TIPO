@@ -494,3 +494,64 @@ input {
 #history li:first-child {
   color: #ffcb60;
 }
+#inspect,
+#spawn,
+#modes button {
+  width: auto;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 10px;
+  font-weight: bold;
+  background: #182125de;
+}
+#inspect,
+#spawn {
+  position: absolute;
+  right: var(--right);
+  top: calc(var(--top) + 52px);
+}
+#inspect {
+  top: calc(var(--top) + 93px);
+  color: #ffcd62;
+}
+#inspect[hidden] {
+  display: none;
+}
+#health {
+  width: min(840px, 95vw);
+}
+#chart {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(208px, 1fr));
+  gap: 14px;
+  font-size: 13px;
+}
+#chart section {
+  background: #121819;
+  padding: 10px;
+  border-radius: 10px;
+}
+#chart h4 {
+  margin: 5px 0 10px;
+  color: #ffca56;
+}
+#chart div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #ffffff14;
+}
+#chart strong {
+  color: #8edfc8;
+  text-align: right;
+}
+#modes button {
+  display: inline-flex;
+  margin: 5px;
+  background: #37464b;
+}
+#modes #enemy {
+  color: #ffa082;
+}

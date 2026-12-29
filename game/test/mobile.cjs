@@ -50,7 +50,7 @@ const assert = require('node:assert')
     assert(await p.evaluate(() => lab.camera.position.y > 2))
     await step(80)
     await tap('gear')
-    assert(await p.evaluate(() => document.querySelector('dialog').open))
+    assert(await p.evaluate(() => document.querySelector('#settings').open))
     await p.evaluate(() => {
       let quality = document.getElementById('quality')
       for (let v of ['low', 'high', 'medium']) {
@@ -176,6 +176,28 @@ const assert = require('node:assert')
       }, type)
       await tap('reset')
     }
+    await p.evaluate(() => {
+      lab.camera.position.set(0, 1.47, 2.77)
+      lab.camera.lookAt(0, 1.25, 0)
+    })
+    await step(20)
+    await tap('inspect')
+    assert.match(await p.locator('#chart').textContent(), /Пульс/)
+    await p.evaluate(() => document.getElementById('health').close())
+    await tap('spawn')
+    await tap('enemy')
+    await p.evaluate(() => lab.camera.lookAt(2, 0, 1))
+    await p.touchscreen.tap(422, 195)
+    await step(190)
+    assert(
+      await p.evaluate(
+        () =>
+          lab.actors.length === 2 &&
+          lab.actors[1].hostile &&
+          lab.actors[0].health.total > 0 &&
+          lab.actors[1].health.total === 0,
+      ),
+    )
     assert.deepEqual(errors, [])
     console.log('PASS mobile controls and camera, no runtime errors')
   } finally {

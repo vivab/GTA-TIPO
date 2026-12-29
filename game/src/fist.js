@@ -88,6 +88,14 @@ export function makeFist(model, camera) {
   let age = 1,
     aim = new V()
   return {
+    grip(tool) {
+      const grip = arm.clone()
+      grip.visible = true
+      grip.scale.setScalar(0.68)
+      grip.rotation.set(0.38, 0.15, -0.35)
+      grip.position.set(0.007, -0.086, 0.059)
+      tool.add(grip)
+    },
     swing(direction) {
       age = 0
       aim.copy(direction).applyQuaternion(camera.quaternion.clone().invert())

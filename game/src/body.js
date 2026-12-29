@@ -147,6 +147,28 @@ export class Body {
       parent.body.applyTorqueImpulse(t.negate(), true)
     }
   }
+  // Project cervical joints into the parent frame after the contact solver.
+  constrainNeck() {
+    for (const { body, parent, limit } of this.parts.slice(4, 6)) {
+      if (!body.isDynamic()) continue
+      const frame = rot(parent.body.rotation())
+      const relative = frame.clone().invert().multiply(rot(body.rotation()))
+      const angle = new Euler().setFromQuaternion(relative, 'YXZ')
+      const spin = vec(body.angvel()).sub(parent.body.angvel()).applyQuaternion(frame.clone().invert())
+      let changed = false
+      for (const [i, k] of ['x', 'y', 'z'].entries()) {
+        if (Math.abs(angle[k]) > limit[i]) {
+          angle[k] = clamp(angle[k], -limit[i], limit[i])
+          if (spin[k] * angle[k] > 0) spin[k] = 0
+          changed = true
+        }
+      }
+      if (changed) {
+        body.setRotation(frame.clone().multiply(new Q().setFromEuler(angle)), true)
+        body.setAngvel(spin.applyQuaternion(frame).add(parent.body.angvel()), true)
+      }
+    }
+  }
   read() {
     for (const { bone, body, q, name } of this.parts) {
       if (name === 'pelvis') bone.position.copy(bone.parent.worldToLocal(vec(body.translation())))

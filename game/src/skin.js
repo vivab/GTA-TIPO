@@ -51,11 +51,12 @@ vec2 faceCoord=restPoint.xy+vec2(restPoint.z*.37,-restPoint.z*.22);
 vec3 fine=texture2D(skinNoise,faceCoord*6.).rgb;
 vec3 medium=texture2D(skinNoise,faceCoord*1.35).rgb;
 float skinWet=0.;
+#ifndef FABRIC
 float wrinkle=sin(restPoint.y*2340.+cos(restPoint.x*123.)*1.6+medium.x);
 float mask=smoothstep(1.69,1.71,restPoint.y)*(1.-smoothstep(1.723,1.75,restPoint.y))*smoothstep(.085,.14,restPoint.z);
 diffuseColor.rgb*=1.+.104*(fine.r-.5)+.07*(medium.y-.5)-.055*mask*pow(max(0.,wrinkle),6.);
-for(int i=0;i<${maxMarks};i++){
-  if(i>=markCount) break;
+#endif
+for(int i=0;i<markCount;i++){
   vec3 d=restPoint-marks[i].xyz;
   float radius=marks[i].w;
   vec3 n=woundFrame[i].xyz;
@@ -96,6 +97,14 @@ for(int i=0;i<${maxMarks};i++){
   float blood=clamp(max(cut,max(drip,drop))+.53*scratch+.38*halo+second*.8,0.,1.)*edge;
   vec3 red=mix(vec3(.39,.005,.004),vec3(.075,.001,.002),cut*.78+.21*smoothstep(3.,25.,age));
   diffuseColor.rgb=mix(diffuseColor.rgb,red,blood);
+  #ifdef FABRIC
+  if(stage>3.5 && edge>.4){
+    float slit=abs(line+.04*sin(q.x*51.));
+    float seam=(1.-smoothstep(.055,.108,slit))*(1.-smoothstep(.38,.72,abs(q.x)));
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.034,.009,.006)+vec3(.32,.08,.05)*fine.x,seam);
+    diffuseColor.rgb+=vec3(.14)*step(.81,fine.r)*smoothstep(.08,.11,slit)*(1.-smoothstep(.11,.18,slit))*(1.-smoothstep(.37,.74,abs(q.x)));
+  }
+  #endif
   skinWet=max(skinWet,blood*(1.-smoothstep(8.,40.,age)));
 }`
 
@@ -131,7 +140,7 @@ export class Skin {
           )
         }
       }
-      if (!['Skin', 'Teeth'].includes(mat.name)) return
+      if (!['Skin', 'Sport', 'Teeth'].includes(mat.name)) return
       mat.customProgramCacheKey = () => mat.name + '-damage'
       mat.onBeforeCompile = (shader) => {
         shader.vertexShader =
@@ -162,8 +171,7 @@ export class Skin {
             '#include <morphtarget_vertex>',
             `
           #include <morphtarget_vertex>
-          for(int i=0;i<${maxMarks};i++){
-            if(i>=markCount)break;
+          for(int i=0;i<markCount;i++){
             float radius=marks[i].w;
             float dist=length(position-marks[i].xyz)/radius;
             float strength=smoothstep(.03,1.3,woundData[i].x);
@@ -175,7 +183,10 @@ export class Skin {
           vary +
           defs +
           shader.fragmentShader
-            .replace('#include <color_fragment>', '#include <color_fragment>\n' + colour)
+            .replace(
+              '#include <color_fragment>',
+              '#include <color_fragment>\n' + (mat.name === 'Sport' ? '#define FABRIC\n' : '') + colour,
+            )
             .replace(
               '#include <roughnessmap_fragment>',
               '#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,.24,skinWet);',

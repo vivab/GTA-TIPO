@@ -351,3 +351,49 @@ test('a prop hitting a prone body postpones getting up even while the fist is on
   assert.equal(npc.phase, 'fall')
   world.free()
 })
+test('neck and head stay within the parent joint stops during ragdoll', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  npc.push(new V(0, 0, -1), 2)
+  const { Quaternion, Euler } = await import('three')
+  for (let i = 0; i < 105; i++) {
+    if (i % 20 === 0) npc.body.parts[5].body.setAngvel(new V(32, 70, -42), true)
+    step(1)
+    for (const { body, parent, limit } of npc.body.parts.slice(4, 6)) {
+      const q = new Quaternion()
+        .copy(parent.body.rotation())
+        .invert()
+        .multiply(new Quaternion().copy(body.rotation()))
+      const a = new Euler().setFromQuaternion(q, 'YXZ')
+      for (const [j, k] of ['x', 'y', 'z'].entries()) assert.ok(Math.abs(a[k]) <= limit[j] + 0.001)
+    }
+  }
+  world.free()
+})
+test('lasting injuries limit recovery to sitting, then lying, with death and manual reset', async () => {
+  const { npc, step, world } = await create()
+  step(30)
+  const hit = pick(npc.root, new V(0, 1.3, 1), new V(0, 0, -1))
+  const add = (count) => {
+    for (let i = 0; i < count; i++) {
+      npc.strike({ ...hit, world: npc.b.spine_03.getWorldPosition(new V()) }, new V(0, -1, 0), 1)
+      step(22)
+    }
+  }
+  add(10)
+  step(850)
+  assert.equal(npc.phase, 'sit')
+  assert.ok(npc.b.pelvis.getWorldPosition(new V()).y < 0.3)
+  assert.ok(npc.trauma.marks.some((m) => m.cloth))
+  add(7)
+  step(850)
+  assert.equal(npc.phase, 'fall')
+  assert.equal(npc.health.dead, false)
+  add(8)
+  step(700)
+  assert.equal(npc.health.dead, true)
+  assert.equal(npc.state.consciousness, 0)
+  npc.reset()
+  assert.equal(npc.health.chance, 100)
+  world.free()
+})

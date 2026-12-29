@@ -28,10 +28,29 @@
         <div id="stick"><div id="knob"></div></div>
       </div>
       <div id="actions"></div>
+      <button id="spawn">＋ NPC</button>
+      <button id="inspect" hidden>Состояние</button>
       <div id="status"></div>
       <div id="result" aria-live="polite"></div>
       <div id="condition"></div>
     </div>
+    <dialog id="health">
+      <header>
+        <span id="patient"></span
+        ><button aria-label="Закрыть" onclick="this.closest('dialog').close()">×</button>
+      </header>
+      <div id="chart"></div>
+      <p>Игровая оценка на момент осмотра · Симуляция приостановлена</p>
+    </dialog>
+    <dialog id="modes">
+      <header>Генератор NPC<button onclick="this.closest('dialog').close()">×</button></header>
+      <p>
+        Выберите персонажа и коснитесь свободного участка пола. В комнате помещаются четыре NPC. Агрессор
+        преследует мирных NPC и игнорирует игрока.
+      </p>
+      <button id="peace">Обычный</button><button id="enemy">Агрессор</button
+      ><button id="off">Убрать генератор</button><button id="clearRoom">Начать заново</button>
+    </dialog>
     <dialog id="settings">
       <header>Настройки<button id="close" aria-label="Закрыть">×</button></header>
       <label

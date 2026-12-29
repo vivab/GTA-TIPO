@@ -153,7 +153,7 @@ export class FallGrip {
     const palm = vec(arm.hand.worldCom())
     const diff = goal.clone().sub(palm)
     const distance = diff.length()
-    if (distance < 0.115) grip.latched = true
+    if (distance < 0.152) grip.latched = true
     if (
       p.held ||
       distance > (grip.latched ? 0.34 : 0.67) ||

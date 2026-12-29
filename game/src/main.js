@@ -1,3 +1,5 @@
+import { copyRig, fight, scanner, report } from './actors.js'
+import { status } from './health.js'
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import R from '@dimforge/rapier3d-compat'
@@ -34,10 +36,59 @@ async function start() {
   world.timestep = step
   world.numSolverIterations = 8
   const { props, sun, supports } = makeRoom(scene, world, R)
-  const npc = new Person(scene, gltf.scene, world, R, props, supports)
+  let npc = new Person(scene, copyRig(gltf.scene, false), world, R, props, supports)
   scene.add(camera)
   const blood = new Drops(scene, npc)
-  const fist = makeFist(gltf.scene, camera)
+  const fist = makeFist(npc.root, camera)
+  const actors = [npc],
+    tool = scanner(camera)
+  fist.grip(tool)
+  npc.blood = blood
+  npc.id = 1
+  let aimed = null,
+    mode = null
+  $('spawn').onclick = () => $('modes').showModal()
+  $('inspect').onclick = () => {
+    if (aimed) report(aimed)
+  }
+  $('clearRoom').onclick = () => location.reload()
+  for (const key of ['peace', 'enemy', 'off'])
+    $(key).onclick = () => {
+      mode = key === 'off' ? null : key
+      focusOn(false)
+      tool.visible = !!mode
+      if (mode && carry.held) {
+        carry.grab(null)
+        $('grab').classList.remove('active')
+      }
+      $('spawn').textContent = mode ? (mode === 'enemy' ? 'Агрессор' : 'Обычный') : '＋ NPC'
+      $('modes').close()
+      if (mode) message('Коснитесь пола для создания NPC')
+    }
+  function spawn(dir) {
+    if (actors.length >= 4) return message('Лимит 4 NPC · меню генератора')
+    const ray = new R.Ray(camera.position, dir)
+    const result = world.castRay(ray, 12, true)
+    if (!result) return message('Наведите на пол')
+    const p = new V().copy(ray.pointAt(result.timeOfImpact))
+    if (
+      Math.abs(p.y) > 0.05 ||
+      p.distanceTo(camera.position) < 1.77 ||
+      actors.some((n) => n.b.pelvis.getWorldPosition(new V()).setY(0).distanceTo(p) < 1.15) ||
+      props.some((o) => new V().copy(o.body.translation()).setY(0).distanceTo(p) < o.size + 0.41)
+    )
+      return message('Выберите свободное место на полу')
+    const n = new Person(scene, copyRig(gltf.scene, mode === 'enemy'), world, R, props, supports)
+    n.home = p.setY(0)
+    n.hostile = mode === 'enemy'
+    n.id = actors.length + 1
+    n.reset()
+    n.blood = new Drops(scene, n)
+    n.onImpact = impact(n)
+    actors.push(n)
+    $('off').click()
+    message('Создан NPC №' + n.id)
+  }
   let focus = false,
     offsetX = 0,
     offsetY = 0,
@@ -104,7 +155,7 @@ async function start() {
       origin = camera.position
     let best = null,
       score = Infinity
-    for (const obj of [...props, ...npc.body.parts]) {
+    for (const obj of [...props, ...actors.flatMap((n) => n.body.parts)]) {
       if (obj.type === 'rod') {
         const time = obj.col.castRay(new R.Ray(origin, dir), 3.65, true)
         if (time >= 0) return obj
@@ -143,16 +194,26 @@ async function start() {
     o.stop(audio.currentTime + 0.31)
   }
   function strike(power, screen) {
-    if (pending || (!carry.held && npc.trauma.wait > 0)) return
+    if (pending) return
     camera.updateMatrixWorld(true)
     const dir = screen
       ? new V(screen.x, screen.y, 0.5).unproject(camera).sub(camera.position).normalize()
       : direction()
+    if (mode) return spawn(dir)
     if (carry.held) {
       carry.swing(power, dir)
       return
     }
-    const hit = pick(npc.root, camera.position, dir, 4.5)
+    let hit, who
+    for (const n of actors) {
+      const h = pick(n.root, camera.position, dir, hit?.distance ?? 4.5)
+      if (h) {
+        who = n
+        hit = h
+      }
+    }
+    if (who?.health.dead) return message('NPC погиб')
+    if (who?.trauma.wait > 0) return
     if (!hit || hit.distance > 1.8) {
       message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
       return
@@ -165,44 +226,57 @@ async function start() {
       undefined,
       undefined,
       undefined,
-      (col) => !npc.body.parts.some((p) => p.col.handle === col.handle),
+      (col) => !who.body.parts.some((p) => p.col.handle === col.handle),
     )
     if (obstruction) {
       message('Путь закрыт')
       return
     }
     fist.swing(dir)
-    pending = { hit, dir, power, ticks: 6 }
+    npc = who
+    pending = { who, hit, dir, power, ticks: 6 }
   }
   function contactStrike() {
-    const { hit, dir, power } = pending
+    const { who, hit, dir, power } = pending
     pending = null
-    npc.strike(hit, dir, power)
+    who.strike(hit, dir, power)
   }
-  npc.onImpact = (result) => {
-    const row = document.createElement('li')
-    row.textContent = [
-      propNames[result.source],
-      result.label,
-      result.event,
-      npc.trauma.down === 'ko' ? 'Нокаут' : npc.trauma.down === 'kd' ? 'Нокдаун' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-    $('history').prepend(row)
-    if ($('history').children.length > 8) $('history').lastChild.remove()
-    const label = document.createElement('b')
-    label.textContent = result.source ? propNames[result.source] + ' · ' + result.label : result.label
-    $('result').replaceChildren(label, document.createTextNode(result.event))
-    resultUntil = performance.now() + 2300
-    notice = 0
-    $('hint').textContent = ''
+  function impact(npc) {
+    return (result) => {
+      const row = document.createElement('li')
+      row.textContent = [
+        actors.length > 1 ? '№' + npc.id : '',
+        propNames[result.source],
+        result.label,
+        result.event,
+        npc.health.dead
+          ? 'Погиб'
+          : npc.trauma.down === 'ko'
+            ? 'Нокаут'
+            : npc.trauma.down === 'kd'
+              ? 'Нокдаун'
+              : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      $('history').prepend(row)
+      if ($('history').children.length > 8) $('history').lastChild.remove()
+      const label = document.createElement('b')
+      label.textContent = result.source ? propNames[result.source] + ' · ' + result.label : result.label
+      $('result').replaceChildren(label, document.createTextNode(result.event))
+      resultUntil = performance.now() + 2300
+      notice = 0
+      $('hint').textContent = ''
+    }
   }
+  npc.onImpact = impact(npc)
   function act(id, duration = 0, screen = null) {
     const t = target(),
       dir = direction()
     switch (id) {
       case 'focus':
+        if (mode) $('off').click()
+        if (!focus && aimed) npc = aimed
         focusOn(!focus)
         break
       case 'strike':
@@ -216,9 +290,10 @@ async function start() {
         $('slow').lastChild.textContent = slow ? '¼×' : '1×'
         break
       case 'reset':
+        npc = aimed || npc
         npc.reset()
         fist.reset()
-        blood.reset()
+        npc.blood.reset()
         pending = null
         $('history').replaceChildren()
         $('result').textContent = ''
@@ -253,6 +328,7 @@ async function start() {
         } else if (t?.size) {
           t.body.setLinvel(dir.multiplyScalar(3 + power * 3), true)
         } else if (t) {
+          npc = actors.find((n) => n.body.parts.includes(t)) || npc
           npc.push(dir, power, t.name)
           if (npc.phase === 'stumble') message('Удерживайте для сильного толчка')
         } else message('Подойдите ближе и наведите прицел')
@@ -287,7 +363,7 @@ async function start() {
       const offset = next.clone().sub(point).setY(0)
       if (offset.length() < size) next.addScaledVector(offset.normalize(), size - offset.length())
     }
-    if (npc.phase !== 'fall') obstacle(npc.root.position, 0.47)
+    for (const npc of actors) if (npc.phase !== 'fall') obstacle(npc.root.position, 0.47)
     for (const p of props) {
       const a = p.body.translation()
       if (p !== carry.held && a.y + p.size > base && a.y - p.size < c.y + 0.08)
@@ -328,10 +404,19 @@ async function start() {
     )
     carry.update(dt)
     if (pending && --pending.ticks === 0) contactStrike()
-    npc.tick(dt, c)
+    for (const n of actors) {
+      fight(n, actors, dt)
+      n.tick(dt, c)
+    }
     world.step()
-    npc.sync()
-    blood.tick(dt)
+    for (const n of actors) {
+      n.sync()
+      n.blood.tick(dt)
+    }
+    const rayHit = world.castRay(new R.Ray(c, direction()), 12, true)
+    aimed = actors.find((n) => n.body.parts.some((p) => p.col.handle === rayHit?.collider.handle))
+    $('inspect').hidden = !aimed
+    if (aimed && !focus) npc = aimed
     aimFace()
     fist.tick(dt)
     const state = npc.trauma.down
@@ -346,7 +431,12 @@ async function start() {
           : npc.phase === 'rise'
             ? 'ПОДНИМАЕТСЯ'
             : ''
-    const label = npc.riseDelay > 0 && npc.trauma.sleep <= 0 ? 'НОКДАУН' : condition
+    const label =
+      npc.health.dead || npc.phase === 'sit' || npc.health.prone
+        ? status(npc)
+        : npc.riseDelay > 0 && npc.trauma.sleep <= 0
+          ? 'НОКДАУН'
+          : condition
     if ($('condition').textContent !== label) $('condition').textContent = label
   }
   const labels = [
@@ -367,7 +457,7 @@ async function start() {
   function frame(now) {
     const elapsed = Math.min(0.1, (now - then) / 1000)
     then = now
-    if (!$('settings').open) acc += elapsed * (slow ? 0.25 : 1)
+    if (!document.querySelector('dialog[open]')) acc += elapsed * (slow ? 0.25 : 1)
     while (acc >= step) {
       update()
       acc -= step
@@ -404,7 +494,20 @@ async function start() {
     requestAnimationFrame(frame)
   }
   if (import.meta.env.DEV)
-    window.lab = { blood, scene, npc, world, props, carry, camera, act, target, update, renderer }
+    window.lab = {
+      actors,
+      blood,
+      scene,
+      npc,
+      world,
+      props,
+      carry,
+      camera,
+      act,
+      target,
+      update,
+      renderer,
+    }
   update()
   frame(performance.now())
   $('load').remove()

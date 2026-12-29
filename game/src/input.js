@@ -92,7 +92,7 @@ export function controls(act, look) {
     }
   }
   window.onkeydown = (e) => {
-    if ($('settings').open) return
+    if (document.querySelector('dialog[open]')) return
     keys[e.code] = true
     if (!e.repeat && map[e.code]) press(map[e.code])
   }

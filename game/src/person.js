@@ -1,3 +1,4 @@
+import { assess } from './health.js'
 import * as T from 'three'
 import { Trauma, isHead } from './impact.js'
 import { Skin } from './skin.js'
@@ -63,6 +64,12 @@ export class Person {
   }
   reset() {
     this.trauma.clear()
+    this.health = assess(this.trauma)
+    this.attackPoint = null
+    this.bend = 0
+    this.enemy = null
+    this.swingTime = 0
+    this.cool = 0
     this.skin.update(this.trauma, 0.11, 0)
     this.state = {
       stamina: 1,
@@ -75,7 +82,7 @@ export class Person {
       balance: 1,
       strength: 1,
     }
-    this.root.position.setScalar(0)
+    this.root.position.copy(this.home || new V())
     this.root.rotation.set(0, 0, 0)
     this.plants = {}
     this.support = {}
@@ -107,7 +114,7 @@ export class Person {
   }
   push(direction, power, hit = 'spine_03') {
     const s = this.state
-    if (this.phase === 'rise' || this.phase === 'fall') {
+    if (this.phase === 'rise' || this.phase === 'sit' || this.phase === 'fall') {
       this.interruptRise()
       this.body.parts
         .find((p) => p.name === hit)
@@ -134,7 +141,7 @@ export class Person {
   }
   interruptRise() {
     this.riseDelay = 2.3
-    if (this.phase === 'rise') {
+    if (this.phase === 'rise' || this.phase === 'sit') {
       this.body.resumeDynamics()
       this.phase = 'fall'
       this.age = 0
@@ -146,9 +153,16 @@ export class Person {
   strike(hit, direction, power = 0) {
     const t = this.trauma,
       s = this.state
-    if (!hit || (!hit.source && t.wait > 0)) return null
-    const down = this.phase === 'fall' || this.phase === 'rise'
+    if (this.health.dead || !hit || (!hit.source && t.wait > 0)) return null
+    const down = this.phase === 'fall' || this.phase === 'rise' || this.phase === 'sit'
     const result = t.record(hit, power, s)
+    this.health = assess(t)
+    if (this.health.sit && !t.down) t.down = 'kd'
+    if (this.health.dead) {
+      t.sleep = Infinity
+      t.down = 'ko'
+      s.consciousness = 0
+    }
     const dir = direction.clone().normalize()
     const piece = this.body.parts.find((p) => p.name === hit.bone)
     if (down) {
@@ -195,6 +209,10 @@ export class Person {
     const alert = clamp(1 - s.pain * 0.37 - s.stress * 0.09 - injury.shock * 0.49, 0.14, 1)
     s.consciousness = injury.sleep > 0 ? 0 : damp(s.consciousness, alert, 3, dt)
     s.strength = clamp(1 - s.fatigue * 0.45 - s.pain * 0.32, 0.35, 1)
+    if (this.health.dead) {
+      s.strength = 0
+      s.stamina = 0
+    }
     this.face()
     if (this.phase === 'fall') {
       this.body.resist(
@@ -205,6 +223,7 @@ export class Person {
       this.grip.step(dt)
       const pelvis = this.body.parts[0].body
       if (
+        !this.health.prone &&
         this.riseDelay === 0 &&
         injury.sleep === 0 &&
         s.consciousness > 0.32 &&
@@ -232,15 +251,18 @@ export class Person {
     s.balance = Math.min(1, s.balance + dt * 0.38 * s.strength)
     const to = player.clone().sub(r.position).setY(0),
       d = to.length()
-    const focus = this.soundTime > 0 ? this.sound : player
+    const focus = this.enemy || (this.soundTime > 0 ? this.sound : player)
     const diff = focus.clone().sub(r.position)
     const turn = angle(Math.atan2(diff.x, diff.z) - r.rotation.y)
     this.look = damp(this.look, clamp(turn, -1.06, 1.06), 6, dt)
-    if (this.phase !== 'rise' && Math.abs(turn) > 0.43)
+    if (this.phase !== 'rise' && this.phase !== 'sit' && Math.abs(turn) > 0.43)
       r.rotation.y += clamp(turn, -1.75, 1.75) * dt * 1.6
     const goal = this.goal.setScalar(0)
     if (this.phase === 'stumble' && this.age > 0.8) this.phase = 'idle'
-    if (this.phase === 'idle' && d < 0.84 + s.fear * 0.75 - s.aggression * 0.25)
+    if (this.enemy && this.phase === 'idle') {
+      const delta = this.enemy.clone().sub(r.position).setY(0)
+      if (delta.length() > 0.69) goal.copy(delta).normalize().multiplyScalar(1.48)
+    } else if (!this.hostile && this.phase === 'idle' && d < 0.84 + s.fear * 0.75 - s.aggression * 0.25)
       goal
         .copy(to)
         .normalize()
@@ -249,6 +271,7 @@ export class Person {
       const com = this.body.center().sub(r.position).setY(0)
       if (s.balance < 0.86) goal.copy(com).multiplyScalar(3).clampLength(0, 0.52)
     }
+    goal.multiplyScalar(1 / (1 + 0.14 * (this.health.left + this.health.right)))
     this.velocity.lerp(goal, 1 - Math.exp(-dt * 4.4))
     this.lean.multiplyScalar(Math.exp(-dt * 3.1))
     r.position.addScaledVector(this.velocity, dt)
@@ -269,7 +292,7 @@ export class Person {
       guard = Math.max(guard, 0.6)
     this.guard = damp(this.guard, guard, 11, dt)
     this.pose(dt, focus)
-    if (this.phase === 'rise') this.body.follow()
+    if (this.phase === 'rise' || this.phase === 'sit') this.body.follow()
     else this.body.drive(s.strength * (0.68 + 0.32 * s.balance), dt)
   }
   face() {
@@ -340,16 +363,29 @@ export class Person {
       r = this.root,
       b = this.b,
       s = this.state
-    const rise = this.phase === 'rise',
+    const rise = this.phase === 'rise' || this.phase === 'sit',
       u = rise ? Math.min(1, this.age / 2.1) : 1
-    const crouch = rise ? 1 - smoothstep(u, 0.53, 1) : 0
+    const sitting = rise && this.health.sit
+    const limp = clamp((this.health.left - this.health.right) * 0.017, -0.09, 0.09)
+    const weakness = Math.min(1, this.health.total / 15)
+    const crouch = sitting
+      ? 1
+      : rise
+        ? 1 - smoothstep(u, 0.53, 1)
+        : weakness * 0.26 + Math.min(0.62, this.bend || 0)
     const sway = 0.018 * Math.sin(t * 1.55) + 0.011 * Math.sin(t * 2.35)
     const breath = Math.sin(t * 2.03) * (1 + s.stress * 0.55)
     const lean = this.lean.clone().applyAxisAngle(Y, -r.rotation.y)
     b.pelvis.position
       .copy(this.rest)
-      .add(new V(sway, -0.012 + 0.003 * breath - crouch * 0.48 - 0.028 * this.walk, 0))
-    b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036, 0)
+      .add(
+        new V(
+          sway - limp,
+          -(sitting ? 0.34 : 0) - 0.012 + 0.003 * breath - crouch * 0.48 - 0.028 * this.walk,
+          0,
+        ),
+      )
+    b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036, limp)
     b.spine_01.rotation.set(lean.z * 0.6, 0.02, -lean.x * 0.6)
     b.spine_02.rotation.set(-0.04 + lean.z * 0.4 + crouch * 0.6, this.look * 0.2, -lean.x * 0.4)
     b.spine_03.rotation.set(
@@ -394,7 +430,9 @@ export class Person {
         foot = f('foot')
       thigh.rotation.set(0, 0, 0)
       calf.rotation.set(0, 0, 0)
-      const target = this.footTarget(k, dt, crouch)
+      const target = sitting
+        ? r.localToWorld(new V(0.18 * k, 0.1, 0.69))
+        : this.footTarget(k, dt, rise ? crouch : 0)
       reach(thigh, calf, foot, target, new V(k * 0.12, 0, 1).applyAxisAngle(Y, r.rotation.y))
       foot.quaternion
         .copy(worldRot(calf).invert().multiply(r.quaternion))
@@ -422,18 +460,35 @@ export class Person {
         a.quaternion.slerp(aq, 1 - strength)
         e.quaternion.slerp(eq, 1 - strength)
       }
+      if (sitting) {
+        reach(
+          a,
+          e,
+          hand,
+          r.localToWorld(new V(0.23 * k, 0.32, 0.31)),
+          new V(k, -1, -0.4).applyAxisAngle(Y, r.rotation.y),
+        )
+      }
+      if (this.attackPoint && k === -1) {
+        const aq = a.quaternion.clone(),
+          eq = e.quaternion.clone()
+        reach(a, e, hand, this.attackPoint, new V(-1, -0.4, 0).applyAxisAngle(Y, r.rotation.y))
+        const weight = 1 - Math.sin((Math.PI * this.swingTime) / 0.52)
+        a.quaternion.slerp(aq, weight)
+        e.quaternion.slerp(eq, weight)
+      }
       for (const [i, name] of ['thumb', 'index', 'middle', 'ring', 'pinky'].entries()) {
         for (let j = 1; j <= 3; j++)
           f(name + '_0' + j).rotation.z =
             -k * (i === 0 ? 0.04 : 0.13 + i * 0.027 + s.stress * 0.25 + 0.045 * Math.sin(t * 2 + i))
       }
     }
-    if (rise) {
+    if (this.phase === 'rise') {
       const mix = smoothstep(u, 0, 0.55)
       for (const [bone, q] of this.recovery) bone.quaternion.slerp(q, 1 - mix)
       b.pelvis.position.lerp(b.pelvis.parent.worldToLocal(this.startHip.clone()), 1 - mix)
       if (u === 1) {
-        this.phase = 'idle'
+        this.phase = sitting ? 'sit' : 'idle'
         s.balance = 0.88
         this.recovery = null
       }
@@ -441,7 +496,8 @@ export class Person {
     this.root.updateMatrixWorld(true)
   }
   sync() {
-    if (this.phase !== 'rise') this.body.read()
+    this.body.constrainNeck()
+    if (this.phase !== 'rise' && this.phase !== 'sit') this.body.read()
     this.root.updateMatrixWorld(true)
     this.contacts.after()
     const hip = pos(this.b.pelvis)

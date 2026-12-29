@@ -2,7 +2,7 @@ import * as T from 'three'
 import { ground } from './room.js'
 const V = T.Vector3
 const MAX_DROPS = 36,
-  MAX_SPOTS = 72
+  MAX_SPOTS = 1024
 const down = new V(0, -1, 0)
 
 // A small shared alpha mask with a broken rim and satellite specks.
@@ -71,6 +71,7 @@ export class Drops {
     this.spots.count = this.particles.count = this.cursor = 0
   }
   stain(p, r) {
+    if (this.spots.count === MAX_SPOTS) return
     const t = this.temp
     t.position.set(p.x, ground(p.x, p.z) + 0.0045, p.z)
     t.rotation.set(-Math.PI / 2, 0, Math.random() * 6.28)
