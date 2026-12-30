@@ -1,6 +1,6 @@
 {
   "name": "kinetic",
-  "version": "1.0.0-alpha.12",
+  "version": "1.0.0-alpha.13",
   "description": "Kinetic · first-person mobile physics lab",
   "scripts": {
     "test": "node tools/validate.cjs && node test/physics.test.js",

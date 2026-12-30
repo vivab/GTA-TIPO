@@ -1448,3 +1448,67 @@ test('a later cut on a detached arm cannot knock down or injure the owner', asyn
   assert.equal(world.impulseJoints.len(), 17)
   world.free()
 })
+
+test('passive hits paint the actual surface without changing health or waking a dead NPC', async () => {
+  const { npc, step, world } = await create()
+  step(20)
+  npc.trauma.regions.set('chest', { load: 151, stage: 4, zone: 'chest' })
+  npc.strike(pick(npc.root, new V(0, 1.3, 1), new V(0, 0, -1)), new V(0, 0, -1), 1)
+  step(130)
+  const total = npc.health.total
+  assert.ok(npc.health.dead)
+  for (const [zone, name, surface] of [
+    ['forearm', 'lowerarm_r', 'Skin'],
+    ['thigh', 'thigh_l', 'Sport'],
+    ['foot', 'foot_l', 'Shoes'],
+  ]) {
+    const hit = bladeHit(npc, zone, name)
+    hit.surface = surface
+    if (zone === 'forearm') delete hit.weapon
+    const before = npc.trauma.marks.length
+    npc.strike(hit, new V(0, -1, 0), 0.7)
+    step(30)
+    assert.equal(npc.trauma.marks.length, before + 1)
+    assert.equal(npc.trauma.marks.at(-1).layer, surface)
+    assert.ok(npc.skin.layers[surface].markCount.value > 0)
+  }
+  assert.equal(npc.health.total, total)
+  assert.equal(npc.trauma.sleep, Infinity)
+  npc.reset()
+  for (const layer of Object.values(npc.skin.layers)) assert.equal(layer.markCount.value, 0)
+  world.free()
+})
+test('new surface marks remain distinct beyond the old 48 hit limit', async () => {
+  const { npc, world } = await create()
+  for (let i = 0; i < 60; i++) {
+    const h = bladeHit(npc, 'thigh', 'thigh_l')
+    h.point.set(0.08 + (i % 6) * 0.025, 0.55 + Math.floor(i / 6) * 0.025, 0.1)
+    npc.trauma.passive(h, 0.7)
+  }
+  npc.face()
+  const layer = npc.skin.layers.Sport
+  assert.equal(layer.markCount.value, 60)
+  near(layer.woundTable.value.image.data[59 * 12], 0.205)
+  world.free()
+})
+test('fighters spread out and only one pursues a grounded opponent', async () => {
+  const { npc, world } = await create()
+  const { fight } = await import('../src/actors.js')
+  const { copyRig } = await import('../src/actors.js')
+  const model = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const group = [npc]
+  for (const x of [-1, 1]) {
+    const n = new Person(new Scene(), copyRig(model.scene, true), world, R, [])
+    n.home = new V(x, 0, 1)
+    n.hostile = true
+    n.reset()
+    group.push(n)
+  }
+  npc.phase = 'fall'
+  for (const n of group) fight(n, group, 1 / 60)
+  assert.equal(group.filter((n) => n.target === npc).length, 1)
+  npc.phase = 'idle'
+  for (const n of group) fight(n, group, 1 / 60)
+  assert.equal(group.filter((n) => n.target === npc).length, 2)
+  world.free()
+})

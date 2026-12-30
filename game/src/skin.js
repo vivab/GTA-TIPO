@@ -49,9 +49,7 @@ function noise() {
 const vary = 'varying vec3 restPoint;\n'
 const defs = `
 uniform sampler2D skinNoise;
-uniform vec4 marks[${maxMarks}];
-uniform vec4 woundFrame[${maxMarks}];
-uniform vec4 woundData[${maxMarks}];
+uniform highp sampler2D woundTable;
 uniform int markCount;
 uniform float bloodOpacity;
 `
@@ -76,11 +74,15 @@ diffuseColor.rgb*=vec3(1.+cheek*.064,1.-cheek*(.039+.05*medium.r),1.-cheek*.059)
 diffuseColor.rgb*=1.+.104*(fine.r-.5)+.07*(medium.y-.5)-.055*mask*pow(max(0.,wrinkle),6.);
 #endif
 for(int i=0;i<markCount;i++){
-  vec3 d=restPoint-marks[i].xyz;
-  float radius=marks[i].w;
-  vec3 n=woundFrame[i].xyz;
-  float stage=woundFrame[i].w;
-  vec4 meta=woundData[i];
+    vec4 mark=texelFetch(woundTable,ivec2(0,i),0);
+    if(any(greaterThan(abs(restPoint-mark.xyz),vec3(mark.w*4.3))))continue;
+    vec4 frame=texelFetch(woundTable,ivec2(1,i),0);
+    vec4 detail=texelFetch(woundTable,ivec2(2,i),0);
+  vec3 d=restPoint-mark.xyz;
+  float radius=mark.w;
+  vec3 n=frame.xyz;
+  float stage=frame.w;
+  vec4 meta=detail;
   float age=meta.x;
   vec3 horizontal=normalize(cross(abs(n.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),n));
   vec3 vertical=cross(n,horizontal);
@@ -196,16 +198,23 @@ for(int i=0;i<markCount;i++){
 export class Skin {
   constructor(model) {
     this.shapes = []
-    const arrays = () => ({ value: Array.from({ length: maxMarks }, () => new T.Vector4()) })
+    // Each row contains rest position, surface frame and wound parameters.
+    // Avoid exceeding mobile uniform limits as more marks accumulate.
     const layer = () => ({
-      marks: arrays(),
-      woundFrame: arrays(),
-      woundData: arrays(),
+      woundTable: {
+        value: new T.DataTexture(
+          new Float32Array(maxMarks * 12),
+          3,
+          maxMarks,
+          T.RGBAFormat,
+          T.FloatType,
+        ),
+      },
       markCount: { value: 0 },
       skinNoise: { value: noise() },
       bloodOpacity: { value: 1 },
     })
-    this.layers = { Sport: layer(), Skin: layer(), Hair: layer() }
+    this.layers = { Sport: layer(), Shoes: layer(), Skin: layer(), Hair: layer() }
     this.uniforms = this.layers.Sport
     this.chip = { value: 0 }
     this.missing = { value: 0 }
@@ -229,7 +238,7 @@ export class Skin {
           )
         }
       }
-      if (!['Skin', 'Sport', 'Hair', 'Teeth'].includes(mat.name)) return
+      if (!['Skin', 'Sport', 'Shoes', 'Hair', 'Teeth'].includes(mat.name)) return
       mat.customProgramCacheKey = () => mat.name + '-damage'
       mat.onBeforeCompile = (shader) => {
         shader.vertexShader =
@@ -264,20 +273,24 @@ export class Skin {
             `
           #include <morphtarget_vertex>
           for(int i=0;i<markCount;i++){
-            float radius=marks[i].w;
-            float dist=length(position-marks[i].xyz)/radius;
-            float strength=smoothstep(.03,1.3,woundData[i].x);
-            float swell=(1.-smoothstep(.0,1.13,dist))*.00093*woundFrame[i].w;
+            vec4 mark=texelFetch(woundTable,ivec2(0,i),0);
+            if(distance(position,mark.xyz)>mark.w*1.6)continue;
+            vec4 frame=texelFetch(woundTable,ivec2(1,i),0);
+            vec4 detail=texelFetch(woundTable,ivec2(2,i),0);
+            float radius=mark.w;
+            float dist=length(position-mark.xyz)/radius;
+            float strength=smoothstep(.03,1.3,detail.x);
+            float swell=(1.-smoothstep(.0,1.13,dist))*.00093*frame.w;
             // A narrow indentation with raised edges for blade tracks.
-            if(woundData[i].y>1.5 && dist<1.6){
-              vec3 n=woundFrame[i].xyz;
+            if(detail.y>1.5 && dist<1.6){
+              vec3 n=frame.xyz;
               vec3 h=normalize(cross(abs(n.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),n));
               vec3 v=cross(n,h);
-              float angle=(woundData[i].y-3.)*1.7;
-              float offset=abs(dot(position-marks[i].xyz,v*cos(angle)-h*sin(angle)))/radius;
+              float angle=(detail.y-3.)*1.7;
+              float offset=abs(dot(position-mark.xyz,v*cos(angle)-h*sin(angle)))/radius;
               swell=(.0016*exp(-65.*pow(abs(offset-.2),2.))-.0025*exp(-98.*offset*offset))*(1.-smoothstep(.3,1.42,dist));
             }else if(position.y>1.60&&position.z>.12){
-              swell*=1.+.37*smoothstep(.4,4.,woundData[i].x);
+              swell*=1.+.37*smoothstep(.4,4.,detail.x);
             }
             transformed+=normal*strength*swell;
           }`,
@@ -289,7 +302,7 @@ export class Skin {
             .replace(
               '#include <color_fragment>',
               '#include <color_fragment>\n' +
-                (mat.name === 'Sport'
+                (['Sport', 'Shoes'].includes(mat.name)
                   ? '#define FABRIC\n'
                   : mat.name === 'Hair'
                     ? '#define SCALP\n'
@@ -323,17 +336,20 @@ export class Skin {
       ({ center: p, width, stage, normal, age, zone, variant, sharp, flowAge, flowAngle, layer }) => {
         const u = this.layers[layer]
         const i = u.markCount.value++
-        const n = normal
-        u.marks.value[i].set(p.x, p.y, p.z, width)
-        u.woundFrame.value[i].set(n.x, n.y, n.z, stage)
-        u.woundData.value[i].set(
-          age,
-          sharp ? 3 + variant : variant,
-          (zone === 'nose' ? -1 : 1) * (flowAge + 0.001),
-          flowAngle || 0,
-        )
+        const data = u.woundTable.value.image.data
+        const j = i * 12
+        p.toArray(data, j)
+        data[j + 3] = width
+        normal.toArray(data, j + 4)
+        data[j + 7] = stage
+        data[j + 8] = age
+        data[j + 9] = sharp ? 3 + variant : variant
+        data[j + 10] = (zone === 'nose' ? -1 : 1) * (flowAge + 0.001)
+        data[j + 11] = flowAngle || 0
       },
     )
+    for (const u of Object.values(this.layers))
+      if (u.markCount.value) u.woundTable.value.needsUpdate = true
     const mouth = Math.max(trauma.level('teeth'), trauma.level('lips'), trauma.level('jaw'))
     const squint = (side) =>
       Math.max(

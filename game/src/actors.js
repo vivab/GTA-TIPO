@@ -16,7 +16,7 @@ export function fight(a, actors, dt, player = null) {
   a.cool -= dt
   if (!a.hostile && !a.friendly) return
   a.enemy = a.attackPoint = null
-  a.bend = 0
+  a.bend = T.MathUtils.damp(a.bend, 0, 6, dt)
   if (a.trauma.airway > 0 || a.phase !== 'idle' || (a.health.arms._l && a.health.arms._r)) {
     a.swingTime = 0
     a.target = null
@@ -27,7 +27,14 @@ export function fight(a, actors, dt, player = null) {
     target = null
   function consider(candidate, aim, bias = 0) {
     const distance = aim.clone().sub(a.root.position).setY(0).length()
-    const score = distance + bias + (candidate === a.target ? -0.22 : 0)
+    // Prefer a free opponent to a scrum, especially around a prone target.
+    const sharing = actors.filter(
+      (other) => other !== a && other.target === candidate && other.phase === 'idle',
+    ).length
+    const down = candidate.phase === 'fall' || candidate.phase === 'sit'
+    if (down && sharing > 0) return
+    const score =
+      distance + bias + (candidate === a.target ? -0.34 : 0) + sharing * 0.88 + (down ? 1.22 : 0)
     if (score >= best) return
     best = score
     nearest = distance
@@ -70,18 +77,31 @@ export function fight(a, actors, dt, player = null) {
     route.side *= -1
   }
   const low = a.enemy.y - a.root.position.y < 0.76
-  a.bend = Math.max(0, 1 - (a.enemy.y - a.root.position.y)) * Math.max(0, 2 - nearest)
+  if (low && nearest < 1.16) a.bend = T.MathUtils.damp(a.bend, 0.57, 15, dt)
+  const waiting = actors.some(
+    (other) =>
+      other !== a &&
+      other.target === target &&
+      other.phase === 'idle' &&
+      other.swingTime > 0 &&
+      other.root.position.distanceTo(a.root.position) < (low ? 1.65 : 0.86),
+  )
+  if (waiting && !a.swingTime) {
+    route.turn = Math.max(route.turn, 0.21)
+    return
+  }
   const facing = a.enemy.clone().sub(a.root.position).setY(0).normalize()
-  if (nearest > 1.04 || facing.dot(a.root.getWorldDirection(new V())) < 0.53) {
+  if (nearest > (a.swingTime ? 1.04 : 0.91) || facing.dot(a.root.getWorldDirection(new V())) < 0.77) {
     a.swingTime = 0
     return
   }
-  if (a.cool <= 0 && a.stance.hop <= 0.12) {
+  if (!a.swingTime && a.cool <= 0 && a.stance.hop <= 0.12) {
     const sequence = a.combo++ % 4
-    a.attackSide = sequence % 2 ? '_r' : '_l'
-    if (a.health.arms[a.attackSide]) a.attackSide = sequence % 2 ? '_l' : '_r'
+    a.hook = sequence === 2 && !low
+    a.attackSide = (sequence % 2 ? -1 : 1) * a.stance.lead > 0 ? '_l' : '_r'
+    if (a.health.arms[a.attackSide]) a.attackSide = a.attackSide === '_l' ? '_r' : '_l'
     a.swingLength =
-      [0.4, 0.51, 0.46, 0.58][sequence] +
+      [0.38, 0.49, 0.54, 0.52][sequence] +
       0.06 * a.state.fatigue +
       0.023 * Math.sin(a.combo * 3.67 + (a.id || 1))
     a.cool =
@@ -98,7 +118,7 @@ export function fight(a, actors, dt, player = null) {
   if (!atPlayer) aim.y += a.aimBone === 'head' ? 0.055 : 0.085
   a.attackPoint = aim
   a.swingTime = Math.max(0, a.swingTime - dt)
-  const contact = a.swingLength * 0.5
+  const contact = a.swingLength * 0.46
   if (a.swingTime > contact || a.swingTime + dt <= contact) return
   const origin = a.b['upperarm' + a.attackSide].getWorldPosition(new V())
   const dir = aim.clone().sub(origin).normalize()
@@ -111,7 +131,10 @@ export function fight(a, actors, dt, player = null) {
         }
       : null
     : pick(target.root, origin, dir, 0.87)
-  if (!hit) {
+  // Require the advancing fist to be near the contact, not just a
+  // shoulder ray that can reach through the space between the fighters.
+  const wrist = a.b['hand' + a.attackSide].getWorldPosition(new V())
+  if (!hit || (!atPlayer && wrist.distanceTo(hit.world) > 0.32)) {
     if (low && a.combo % 2 === 0) route.turn = 0.52
     return
   }

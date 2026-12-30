@@ -32,8 +32,8 @@ export class Stance {
     const flat = Object.values(n.plants).every(
       (foot) => Math.abs(foot.point.y - 0.09 - ground(r.position.x, r.position.z)) < 0.035,
     )
-    const approach = range > 1.31 && range < 1.75 && n.gaitVelocity.length() > 0.3
-    const resetStep = n.cool > 0.42 && n.combo > 0 && n.combo % 2 === 0 && range < 1.6
+    const approach = !n.target?.target && range > 1.31 && range < 1.75 && n.gaitVelocity.length() > 0.3
+    const resetStep = n.cool > 0.42 && n.combo > 0 && n.combo % 5 === 0 && range < 1.6
     if (
       ready &&
       flat &&
@@ -52,15 +52,15 @@ export class Stance {
     }
     const age = 0.5 - this.hop
     const flight = Math.max(0, age - 0.105)
-    this.lift = Math.max(0, flight * (1.34 - 4.905 * flight))
+    this.lift = Math.max(0, flight * (1.17 - 4.905 * flight))
     this.load =
-      0.064 *
+      0.044 *
       (Math.max(0, 1 - Math.abs(age - 0.073) / 0.073) + Math.max(0, 1 - Math.abs(age - 0.406) / 0.09))
     const slip = Math.sin((this.dodge / 0.46) * Math.PI)
-    this.slip = damp(this.slip, this.weight * (0.025 * rhythm + 0.104 * this.side * slip), 16, dt)
+    this.slip = damp(this.slip, this.weight * (0.025 * rhythm + 0.068 * this.side * slip), 16, dt)
     this.dip = damp(
       this.dip,
-      this.weight * (0.065 + 0.017 * rhythm + 0.145 * slip + 0.036 * s.fatigue),
+      this.weight * (0.065 + 0.017 * rhythm + 0.08 * slip + 0.036 * s.fatigue),
       17,
       dt,
     )

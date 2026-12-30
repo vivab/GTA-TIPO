@@ -38,6 +38,37 @@ function reach(a, b, c, target, pole) {
   aim(a, b, p.addScaledVector(dir, t).addScaledVector(bend, Math.sqrt(Math.max(0, l * l - t * t))))
   aim(b, c, target)
 }
+// Twist the upper arm around its long axis so that the physical elbow
+// hinge bends in the IK plane. Keep the knuckles aligned with the forearm.
+function boxArm(n, a, e, hand, point, pole, mix) {
+  const upper = n.armLinks[a.name],
+    lower = n.armLinks[e.name]
+  const oldA = a.quaternion.clone(),
+    oldE = e.quaternion.clone()
+  reach(a, e, hand, point, pole)
+  const u = pos(e).sub(pos(a)).normalize(),
+    v = pos(hand).sub(pos(e)).normalize()
+  const axis = v.clone().cross(u).normalize()
+  const q = worldRot(a)
+  const hinge = new V(1, 0, 0)
+    .applyQuaternion(upper.q.clone().invert())
+    .applyQuaternion(q)
+    .projectOnPlane(u)
+    .normalize()
+  const roll = Math.atan2(u.dot(hinge.clone().cross(axis)), hinge.dot(axis))
+  q.premultiply(new Q().setFromAxisAngle(u, roll))
+  a.quaternion.copy(worldRot(a.parent).invert()).multiply(q)
+  const bend = Math.acos(clamp(u.dot(v), -1, 1))
+  const rest = upper.off.angleTo(lower.off)
+  e.quaternion
+    .copy(upper.q)
+    .invert()
+    .multiply(new Q().setFromAxisAngle(new V(1, 0, 0), clamp(rest - bend, -2.31, 0.19)))
+    .multiply(lower.q)
+  a.quaternion.slerp(oldA, 1 - mix)
+  e.quaternion.slerp(oldE, 1 - mix)
+  hand.quaternion.slerp(new Q(), mix)
+}
 export class Person {
   constructor(scene, model, world, R, props, supports = []) {
     this.root = model
@@ -66,6 +97,7 @@ export class Person {
     this.reset()
     this.pose(0, new V(0, 1.6, 3))
     this.body = new Body(R, world, this.b)
+    this.armLinks = Object.fromEntries(this.body.parts.map((p) => [p.name, p]))
     this.sections = new Sections(this)
     this.grip = new FallGrip(this)
     this.contacts = new PropContacts(this)
@@ -196,8 +228,7 @@ export class Person {
     if (loose || this.health.dead) {
       const root = hit.digit || hit.bone
       if (hit.weapon === 'knife' && (!loose || (this.sections.loose.has(root) && !t.lost.has(root)))) {
-        t.wait = 0.4
-        const result = { ...hit, sharp: true, stage: 4, charge: power, event: 'Порез' }
+        const result = t.passive(hit, power)
         this.sections.blade(result, direction)
         if (!loose) this.health = assess(t)
         this.blood?.splash(result, direction)
@@ -205,7 +236,9 @@ export class Person {
         return result
       }
       if (!hit.source) {
-        t.wait = 0.255
+        const result = t.passive(hit, power)
+        this.blood?.splash(result, direction)
+        this.onImpact?.(result)
         const part = this.body.parts.find((p) => p.name === hit.bone)
         part?.body.applyImpulseAtPoint(
           direction
@@ -418,8 +451,8 @@ export class Person {
     const diff = focus.clone().sub(r.position)
     const turn = angle(Math.atan2(diff.x, diff.z) - r.rotation.y)
     this.look = damp(this.look, clamp(turn, -1.06, 1.06), 6, dt)
-    if (this.phase !== 'rise' && this.phase !== 'sit' && Math.abs(turn) > 0.43)
-      r.rotation.y += clamp(turn, -1.75, 1.75) * dt * 1.6
+    if (this.phase !== 'rise' && this.phase !== 'sit' && Math.abs(turn) > (this.enemy ? 0.12 : 0.43))
+      r.rotation.y += clamp(turn, -1.75, 1.75) * dt * (this.enemy ? 2.45 : 1.6)
     const goal = this.goal.setScalar(0)
     const regain = this.hostile || this.friendly ? 0.42 + 0.28 * s.fatigue : 0.8
     if (this.phase === 'stumble' && this.age > regain && injury.airway <= 0.4) this.phase = 'idle'
@@ -428,7 +461,7 @@ export class Person {
       const delta = this.enemy.clone().sub(r.position).setY(0)
       const range = delta.length()
       delta.normalize()
-      const spacing = this.enemy.y - r.position.y < 0.72 ? 0.59 : 0.67
+      const spacing = this.enemy.y - r.position.y < 0.72 ? 0.56 : this.swingTime ? 0.64 : 0.74
       goal.copy(delta).multiplyScalar(clamp((range - spacing) * 4, -0.78, 1.56))
       if (this.route?.turn > 0) {
         goal.multiplyScalar(0.24).addScaledVector(new V(delta.z, 0, -delta.x), this.route.side * 1.36)
@@ -653,10 +686,12 @@ export class Person {
         ? 1 - smoothstep(u, 0.53, 1)
         : weakness * 0.26 + Math.min(0.62, this.bend || 0)
     const shift = this.walk * Math.sin(this.stride)
-    const punch = this.attackPoint ? Math.sin((Math.PI * this.swingTime) / this.swingLength) : 0
+    const phase = this.attackPoint ? 1 - this.swingTime / this.swingLength : 0
+    const punch = smoothstep(phase, 0.1, 0.44) * (1 - smoothstep(phase, 0.53, 0.97))
     const { weight, lead, dip, slip, lift, load } = this.stance
     const drop = dip + load - lift
-    const turn = -lead * weight * 0.29 + (this.attackSide === '_l' ? -1 : 1) * punch * 0.28
+    const turn =
+      -lead * weight * 0.23 + (this.attackSide === '_l' ? -1 : 1) * punch * (this.hook ? 0.54 : 0.38)
     const sway = slip * 0.53 + 0.023 * shift + 0.018 * Math.sin(t * 1.55) + 0.011 * Math.sin(t * 2.35)
     const breath = Math.sin(t * 2.03) * (1 + s.stress * 0.55) - 1.4 * this.trauma.gasp
     const lean = this.lean.clone().applyAxisAngle(Y, -r.rotation.y)
@@ -666,7 +701,7 @@ export class Person {
         new V(
           sway - limp,
           -(sitting ? 0.34 : 0) - 0.012 + 0.003 * breath - drop - crouch * 0.48 - 0.028 * this.walk,
-          0.072 * punch - 0.032 * weight + 0.02 * weight * Math.sin(this.stance.beat),
+          0.088 * punch - 0.032 * weight + 0.02 * weight * Math.sin(this.stance.beat),
         ),
       )
     b.pelvis.rotation.set(0.03, Math.sin(t) * 0.036 + 0.095 * shift + turn * 0.42, limp)
@@ -741,7 +776,28 @@ export class Person {
       hand.rotation.set(0.06, 0, 0.03 * k)
       const weak = this.health.arms['_' + side]
       const support = weak ? { weight: 0 } : this.brace(k, a, dt)
-      if (this.guard > 0.01 || rise || support.weight > 0.01) {
+      const boxing = !rise && !weak && support.weight < 0.2 && (weight > 0.02 || this.guard > 0.02)
+      if (boxing) {
+        const striking = this.attackPoint && '_' + side === this.attackSide
+        const leadHand = k === lead
+        const point = pos(b.head).add(
+          new V(
+            k * (leadHand ? 0.143 : 0.122),
+            leadHand ? -0.166 : -0.12,
+            leadHand ? 0.293 : 0.193,
+          ).applyAxisAngle(Y, r.rotation.y),
+        )
+        const arc = striking && this.hook ? Math.sin(phase * Math.PI) : 0
+        if (striking) {
+          const goal = this.attackPoint.clone()
+          const axis = goal.clone().sub(pos(a)).normalize()
+          goal.addScaledVector(axis, -0.085)
+          point.lerp(goal, punch)
+          point.add(new V(k * arc * 0.17 * (1 - punch * 0.88), 0, 0).applyAxisAngle(Y, r.rotation.y))
+        }
+        const pole = new V(k * (0.21 + arc * 0.8), -1 + arc * 0.56, -0.1).applyAxisAngle(Y, r.rotation.y)
+        boxArm(this, a, e, hand, point, pole, Math.max(weight, this.guard, striking ? punch : 0))
+      } else if (this.guard > 0.01 || rise || support.weight > 0.01) {
         const aq = a.quaternion.clone(),
           eq = e.quaternion.clone()
         const point =
@@ -804,7 +860,7 @@ export class Person {
         e.rotation.set(0.21, 0, -0.05 * k)
         hand.rotation.x = 0.39
       }
-      if (this.attackPoint && '_' + side === this.attackSide && !weak) {
+      if (!boxing && this.attackPoint && '_' + side === this.attackSide && !weak) {
         const aq = a.quaternion.clone(),
           eq = e.quaternion.clone()
         reach(a, e, hand, this.attackPoint, new V(k, -0.4, 0).applyAxisAngle(Y, r.rotation.y))
@@ -823,7 +879,9 @@ export class Person {
           if (!weak && support.weight < 0.2)
             finger.quaternion.slerp(
               this.closed[finger.name],
-              this.counterPose?.side === '_' + side ? this.counterPose.weight : weight,
+              this.counterPose?.side === '_' + side
+                ? this.counterPose.weight
+                : Math.max(weight, this.guard * 0.86),
             )
         }
       }

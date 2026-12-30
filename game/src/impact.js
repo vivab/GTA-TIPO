@@ -245,7 +245,7 @@ export function pick(model, origin, direction, limit = 1.8) {
 }
 
 export const stages = ['', 'Синяк', 'Ссадина', 'Кровотечение', 'Рассечение']
-export const maxMarks = 48
+export const maxMarks = 192
 export class Trauma {
   constructor() {
     this.clear()
@@ -391,81 +391,105 @@ export class Trauma {
       state.consciousness = 0
       state.balance = 0
     } else if (state.balance < 0.24 && this.sleep === 0) this.down = 'kd'
-    if (surface !== 'Shoes') {
-      const location = point.clone()
-      if (zone === 'eye') {
-        location.y = 1.665
-        location.z = 0.146
-      }
-      if (zone === 'nose' && stage === 3) location.set(point.x > 0 ? 0.009 : -0.009, 1.626, 0.166)
-      if (zone === 'teeth') {
-        location.y = 1.602
-        location.z = 0.161
-      }
-      // Never move or evict an older wound. Hits very close to its centre deepen it.
-      const cloth = surface === 'Sport'
-      const layer = cloth ? 'Sport' : surface === 'Hair' ? 'Hair' : 'Skin'
-      const old = this.marks.find(
-        (m) =>
-          m.key === key && m.layer === layer && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
-      )
-      // Fabric damage is local, independent of wear elsewhere in the same region.
-      const wear = (old?.wear || 0) + (sharp ? 6 : Math.min(2.4, amount))
-      const visible = cloth ? (wear >= 8 ? 4 : wear >= 5.4 ? 3 : wear >= 2 ? 2 : 1) : stage
-      if (cloth) {
-        this.last.event = sharp
-          ? 'Разрез ткани'
-          : landing && visible === 1
-            ? 'Ушиб'
-            : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
-        this.regions.get(key).event = this.last.event
-      }
-      const width =
-        (hit.digit
-          ? 0.006
-          : zone === 'teeth' || zone === 'lips'
-            ? 0.013
-            : zone === 'nose'
-              ? 0.017
-              : head
-                ? 0.021
-                : 0.033) *
-        (1 + 0.12 * visible)
-      if (old) {
-        if (visible >= 3 && old.stage < 3 && cloth) old.delay = sharp ? 1.1 : 2.1
-        old.stage = visible
-        old.wear = wear
-        old.sharp ||= sharp
-        old.bleedIn = Math.min(old.bleedIn, 0.16)
-        old.width = Math.max(old.width, cloth ? width * 1.65 : width)
-        old.fresh = 0
-        this.last.mark = old
-        return this.last
-      }
-      if (this.marks.filter((m) => m.layer === layer).length >= maxMarks) return this.last
-      this.last.mark = {
-        center: location,
-        layer,
-        cloth: surface === 'Sport',
-        key,
-        zone,
-        stage: visible,
+    return this.paint(this.last, amount)
+  }
+  // Passive impacts only leave a surface mark. Never run health or
+  // consciousness changes again on a disconnected part or a dead actor.
+  passive(hit, power) {
+    const sharp = hit.weapon === 'knife'
+    this.wait = sharp ? 0.4 : 0.255
+    return this.paint(
+      {
+        ...hit,
         sharp,
-        wear,
-        delay: cloth && visible >= 3 ? (sharp ? 1.1 : 2.1) : 0,
-        age: 0,
-        width: surface === 'Sport' ? width * 1.65 : width,
-        normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : hit.normal.clone(),
-        bone: hit.bone,
-        flowAge: 0,
-        fresh: 0,
-        variant: Math.sin(
-          location.x * 312 + location.y * 441 + location.z * 198 + this.marks.length * 17,
-        ),
-        bleedIn: 0.22,
-      }
-      this.marks.push(this.last.mark)
+        stage: sharp ? 4 : 1,
+        charge: power,
+        event: sharp ? 'Порез' : 'Ушиб',
+        passive: true,
+      },
+      sharp ? 4 : 1 + 0.6 * power,
+    )
+  }
+  paint(result, amount) {
+    const { point, surface, zone, key, sharp } = result
+    const head = isHead(zone),
+      landing = result.source === 'fall'
+    let stage = result.stage
+    const location = point.clone()
+    if (zone === 'eye') {
+      location.y = 1.665
+      location.z = 0.146
     }
-    return this.last
+    if (zone === 'nose' && stage === 3) location.set(point.x > 0 ? 0.009 : -0.009, 1.626, 0.166)
+    if (zone === 'teeth') {
+      location.y = 1.602
+      location.z = 0.161
+    }
+    // Never move or evict an older wound. Hits very close to its centre deepen it.
+    const cloth = surface === 'Sport' || surface === 'Shoes'
+    const layer = cloth ? surface : surface === 'Hair' ? 'Hair' : 'Skin'
+    const old = this.marks.find(
+      (m) =>
+        m.key === key && m.layer === layer && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
+    )
+    if (result.passive && !sharp) {
+      result.stage = stage = Math.min(4, (old?.stage || 0) + 1)
+      result.event = stages[stage]
+    }
+    // Fabric damage is local, independent of wear elsewhere in the same region.
+    const wear = (old?.wear || 0) + (sharp ? 6 : Math.min(2.4, amount))
+    const visible = cloth ? (wear >= 8 ? 4 : wear >= 5.4 ? 3 : wear >= 2 ? 2 : 1) : stage
+    if (cloth) {
+      result.event = sharp
+        ? 'Разрез ткани'
+        : landing && visible === 1
+          ? 'Ушиб'
+          : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
+      if (!result.passive) this.regions.get(key).event = result.event
+    }
+    const width =
+      (result.digit
+        ? 0.006
+        : zone === 'teeth' || zone === 'lips'
+          ? 0.013
+          : zone === 'nose'
+            ? 0.017
+            : head
+              ? 0.021
+              : 0.033) *
+      (1 + 0.12 * visible)
+    if (old) {
+      if (visible >= 3 && old.stage < 3 && cloth) old.delay = sharp ? 1.1 : 2.1
+      old.stage = visible
+      old.wear = wear
+      old.sharp ||= sharp
+      old.bleedIn = Math.min(old.bleedIn, 0.16)
+      old.width = Math.max(old.width, cloth ? width * 1.65 : width)
+      old.fresh = 0
+      result.mark = old
+      return result
+    }
+    if (this.marks.filter((m) => m.layer === layer).length >= maxMarks) return result
+    result.mark = {
+      center: location,
+      layer,
+      cloth,
+      key,
+      zone,
+      stage: visible,
+      sharp,
+      wear,
+      delay: cloth && visible >= 3 ? (sharp ? 1.1 : 2.1) : 0,
+      age: 0,
+      width: cloth ? width * 1.65 : width,
+      normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : result.normal.clone(),
+      bone: result.bone,
+      flowAge: 0,
+      fresh: 0,
+      variant: Math.sin(location.x * 312 + location.y * 441 + location.z * 198 + this.marks.length * 17),
+      bleedIn: 0.22,
+    }
+    this.marks.push(result.mark)
+    return result
   }
 }
