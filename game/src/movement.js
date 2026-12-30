@@ -82,16 +82,6 @@ export class PlayerMotion {
     const next = camera.clone().add(move)
     next.x = Math.max(l + 0.34, Math.min(h - 0.34, next.x))
     next.z = Math.max(b + 0.4, Math.min(f - 0.34, next.z))
-    if (ground(next.x, next.z) - base > 0.25) next.x = camera.x
-    if (
-      next.z < -0.76 &&
-      next.z > -5.8 &&
-      [2.67, 5.53].some((x) => Math.abs(next.x - x) < 0.18) &&
-      base < ground(4, next.z) + 0.92
-    ) {
-      if (camera.z >= -0.76) next.z = camera.z
-      else next.x = camera.x
-    }
     const distance = next.distanceTo(camera)
     this.clock += distance * 4
     this.bob = altitude == null ? (Math.sin(this.clock) * 0.012 * distance) / dt : 0

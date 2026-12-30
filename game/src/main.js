@@ -16,6 +16,7 @@ import { propNames } from './contacts.js'
 import { pick } from './impact.js'
 import { makeFist } from './fist.js'
 import { Person } from './person.js'
+import { dress } from './wardrobe.js'
 import { makeRoom, ground, bounds } from './room.js'
 import { controls, $, flightIcons } from './input.js'
 const V = T.Vector3,
@@ -31,9 +32,9 @@ async function start() {
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.02
   const scene = new T.Scene(),
-    camera = new T.PerspectiveCamera(51, 1, 0.034, 65)
+    camera = new T.PerspectiveCamera(51, 1, 0.034, 160)
   scene.background = new T.Color(0xe4f0ff)
-  scene.fog = new T.FogExp2(0xe0ebfa, 0.015)
+  scene.fog = new T.FogExp2(0xe0ebfa, 0.032)
   camera.position.set(0, 1.47, 2.77)
   camera.rotation.order = 'YXZ'
   camera.rotation.x = -0.181
@@ -42,9 +43,10 @@ async function start() {
   const step = 1 / 60
   world.timestep = step
   world.numSolverIterations = 8
-  const { props, sun, supports } = makeRoom(scene, world, R)
+  const { props, sun, supports, grass } = makeRoom(scene, world, R)
   const motion = new PlayerMotion(R, props, supports)
   let npc = new Person(scene, copyRig(gltf.scene, false), world, R, props, supports)
+  dress(npc.root, 0, false, false)
   scene.add(camera)
   const blood = new Drops(scene, npc)
   const fist = makeFist(npc.root, camera)
@@ -93,13 +95,13 @@ async function start() {
         ? { peace: 'Обычный', friend: 'Дружелюбный', enemy: 'Агрессор' }[mode] + ' ×'
         : ''
       $('modes').close()
-      if (mode) message('Коснитесь пола или ступеньки')
+      if (mode) message('Коснитесь травы')
     }
   function spawn(dir) {
     if (atLimit()) return message('Лимит ' + maxActors + ' NPC')
     const ray = new R.Ray(camera.position, dir)
     const result = world.castRay(ray, 32, true)
-    if (!result) return message('Наведите на пол или лестницу')
+    if (!result) return message('Наведите на траву')
     const hit = new V().copy(ray.pointAt(result.timeOfImpact))
     const p = new V()
     const [left, right, back, front] = bounds
@@ -110,8 +112,7 @@ async function start() {
       z = clamp(z, back + 0.46, front - 0.46)
       if (Math.hypot(x - camera.position.x, z - camera.position.z) < 0.62) return false
       const y = ground(x, z)
-      if (Math.abs(y - hit.y) > 0.86 || Math.abs(ground(x - 0.2, z) - ground(x + 0.2, z)) > 0.18)
-        return false
+      if (Math.abs(y - hit.y) > 0.86) return false
       // New colliders have not entered Rapier's spatial index during time stop.
       if (
         actors.some(
@@ -144,6 +145,7 @@ async function start() {
     n.hostile = mode === 'enemy'
     n.friendly = mode === 'friend'
     n.id = actors.length + 1
+    dress(n.root, n.id - 1, n.hostile, n.friendly)
     n.reset()
     n.blood = new Drops(scene, n)
     n.onImpact = impact(n)
@@ -191,6 +193,10 @@ async function start() {
       sun.shadow.map?.dispose()
       sun.shadow.map = null
     }
+    grass.geometry.setDrawRange(
+      0,
+      quality.value === 'low' ? 54000 : quality.value === 'medium' ? 126000 : 216000,
+    )
     renderer.shadowMap.enabled = quality.value !== 'low'
   }
   resize()
@@ -726,6 +732,10 @@ async function start() {
       for (const actor of actors)
         actor.root.visible = frustum.intersectsBox(padded.copy(actor.bounds).expandByScalar(1.1))
     }
+    const sx = Math.round(camera.position.x),
+      sz = Math.round(camera.position.z)
+    sun.target.position.set(sx, 0, sz)
+    sun.position.set(sx - 8, 12, sz + 5)
     renderer.render(scene, camera)
     requestAnimationFrame(frame)
   }

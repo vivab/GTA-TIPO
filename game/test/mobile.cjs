@@ -76,20 +76,9 @@ const assert = require('node:assert')
         if (lab.renderer.shadowMap.enabled !== (v !== 'low')) throw Error(v)
       }
       document.getElementById('settings').close()
-      lab.camera.lookAt(lab.props[4].body.translation().x, 0.17, -0.12)
+      lab.camera.lookAt(0, 1.3, 0)
     })
-    await tap('grab')
-    assert(await active('grab'))
-    await step(30)
-    await tap('push')
-    await step(1)
-    assert(
-      await p.evaluate(
-        () =>
-          !document.querySelector('#grab').classList.contains('active') &&
-          lab.props[4].body.linvel().z < -2,
-      ),
-    )
+    assert(await p.evaluate(() => lab.props.length === 0))
     const cdp = await p.context().newCDPSession(p)
     const touch = async (type, touchPoints) =>
       cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
@@ -115,7 +104,11 @@ const assert = require('node:assert')
     await p.keyboard.down('w')
     await step(125)
     await p.keyboard.up('w')
-    assert(await p.evaluate(() => lab.camera.position.y > 3.4))
+    assert(
+      await p.evaluate(
+        () => Math.abs(lab.camera.position.y - 1.47) < 0.04 && lab.camera.position.z < -3,
+      ),
+    )
     await step(60)
     await tap('reset')
     await p.evaluate(() => lab.camera.position.set(0, 1.47, 1.06))
@@ -184,40 +177,6 @@ const assert = require('node:assert')
     await tap('reset')
     assert.equal(await p.evaluate(() => lab.blood.spots.count), 0)
     await tap('focus')
-    for (const [type, action] of [
-      ['rod', 'push'],
-      ['box', 'strike'],
-    ]) {
-      await p.evaluate((type) => {
-        const prop = lab.props.filter((a) => a.type === type).at(-1)
-        if (type === 'box') prop.body.setTranslation({ x: 0.86, y: 0.39, z: 0.43 }, true)
-        lab.camera.position.set(0, 1.47, type === 'box' ? 1.65 : 2.7)
-      }, type)
-      await step(30)
-      await p.evaluate((type) => {
-        const { x, y, z } = lab.props
-          .filter((a) => a.type === type)
-          .at(-1)
-          .body.translation()
-        lab.camera.lookAt(x, y, z)
-      }, type)
-      await tap('grab')
-      assert.equal(await p.evaluate(() => lab.carry.held?.type), type)
-      await step(30)
-      await p.evaluate(() => lab.camera.lookAt(0, 1.36, 0))
-      await step(50)
-      await tap(action)
-      await step(46)
-      assert.equal(await p.evaluate(() => lab.npc.trauma.last?.source), type)
-      assert.equal(await active('grab'), action === 'strike')
-      if (action === 'strike') await tap('grab')
-      await p.evaluate((type) => {
-        const prop = lab.props.filter((a) => a.type === type).at(-1)
-        prop.body.setTranslation({ x: 7, y: 0.5, z: 6 }, true)
-        prop.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
-      }, type)
-      await tap('reset')
-    }
     await p.evaluate(() => {
       lab.camera.position.set(0, 1.47, 2.77)
       lab.camera.lookAt(0, 1.25, 0)
@@ -316,7 +275,7 @@ const assert = require('node:assert')
     await tap('peace')
     await p.touchscreen.tap(422, 195)
     await step(25)
-    assert(await p.evaluate(() => lab.actors[2].home.y > 0.5 && lab.actors[2].root.position.y > 0.5))
+    assert(await p.evaluate(() => lab.actors[2].home.y === 0 && lab.actors[2].root.position.y === 0))
     await p.evaluate(() => {
       lab.camera.position.set(-5.4, 1.47, -4)
       lab.camera.lookAt(-5.4, 0, 13.43)

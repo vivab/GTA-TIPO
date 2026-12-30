@@ -63,7 +63,7 @@ const assert = require('node:assert/strict')
       await tap('dismiss')
     }
     await step(10)
-    await p.evaluate(() => lab.props[0].body.setLinvel({ x: 1, y: 1, z: 0 }, true))
+    assert.equal(await p.evaluate(() => lab.props.length), 0)
     await tap('menu')
     await tap('server')
     for (const id of ['react', 'freeze', 'immortal']) await tap(id)

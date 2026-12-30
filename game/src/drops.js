@@ -1,15 +1,11 @@
 import { StainField } from './stain-field.js'
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { ground, bounds } from './room.js'
+import { ground } from './room.js'
 const V = T.Vector3
 const MAX_DROPS = 128,
   MAX_SPOTS = 1024
 const down = new V(0, -1, 0)
-const [left, right, back, front] = bounds
-const walls = [new V(1, 0, 0), new V(-1, 0, 0), new V(0, 0, 1), new V(0, 0, -1)]
-const planeNormal = new V(0, 0, 1)
-
 // A small shared alpha mask with a broken rim and satellite specks.
 function spatter() {
   const n = 96,
@@ -21,7 +17,11 @@ function spatter() {
         a = Math.atan2(v, u)
       const r =
         Math.hypot(u, v * (1 + 0.26 * u)) *
-        (1 + 0.065 * Math.sin(7 * a) + 0.074 * Math.sin(11 * a + 0.5))
+        (1 +
+          0.065 * Math.sin(7 * a) +
+          0.074 * Math.sin(11 * a + 0.5) +
+          0.047 * Math.sin(29 * a) +
+          0.055 * Math.sin(x * 63 + y * 111))
       let f = 1 - T.MathUtils.smoothstep(r, 0.48, 0.54)
       for (let i = 0; i < 13; i++) {
         const radius = 0.56 + 0.32 * Math.abs(Math.sin(i * 107))
@@ -29,7 +29,7 @@ function spatter() {
         f = Math.max(f, 1 - T.MathUtils.smoothstep(q, 0.012, 0.03 + 0.035 * Math.abs(Math.cos(i * 29))))
       }
       const idx = 4 * (x + y * n)
-      rgba.fill(255, idx, idx + 3)
+      rgba.fill(214 + 35 * (1 - r) + 6 * Math.sin(x * 23 + y * 38), idx, idx + 3)
       rgba[idx + 3] = 255 * f
     }
   const map = new T.DataTexture(rgba, n, n)
@@ -86,6 +86,29 @@ export class Drops {
       }),
       MAX_SPOTS,
     )
+    this.clock = { value: 0 }
+    this.deposit = new T.InstancedBufferAttribute(new Float32Array(MAX_SPOTS), 1)
+    this.spots.geometry.setAttribute('deposit', this.deposit)
+    this.spots.material.onBeforeCompile = (shader) => {
+      shader.uniforms.stainClock = this.clock
+      shader.vertexShader =
+        'attribute float deposit; varying float wet; uniform float stainClock;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\n wet=1.-smoothstep(1.,38.,stainClock-deposit);',
+        )
+      shader.fragmentShader =
+        'varying float wet;\n' +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            '#include <color_fragment>\n diffuseColor.rgb*=mix(vec3(.43,.58,.52),vec3(1.45,1.,1.),wet);',
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            '#include <roughnessmap_fragment>\n roughnessFactor=mix(.96,.41,wet);',
+          )
+    }
     this.spots.receiveShadow = true
     for (const obj of [this.spots, this.particles]) {
       obj.frustumCulled = false
@@ -105,6 +128,7 @@ export class Drops {
   }
   reset() {
     for (const t of this.teeth) t.mesh.visible = false
+    this.clock.value = 0
     this.deadTime = 0
     this.npc.trauma.bloodOpacity = 1
     this.field?.reset()
@@ -132,8 +156,8 @@ export class Drops {
         .normalize()
         .multiplyScalar(speed * (0.5 + 0.65 * Math.random()) * (1 - 0.38 * size))
       v.y += 0.21
-      if (p.y - floor < 0.19) v.y = Math.abs(v.y)
-      const r = scale * (0.0011 + 0.0034 * size)
+      if (p.y - floor < 0.19) v.y = Math.max(v.y, -0.22 * v.y)
+      const r = scale * (0.00095 + 0.003 * size)
       this.flying.push({ p: p.clone(), v, r })
     }
   }
@@ -215,10 +239,8 @@ export class Drops {
       this.spray(start, aim.normalize(), Math.ceil(count / 2), speed, 1.15)
     }
   }
-  stain(p, r, v, wall) {
+  stain(p, r, v) {
     if (this.spots.count === MAX_SPOTS) {
-      // The overflow mask represents only horizontal surfaces.
-      if (wall) return
       this.field ??= new StainField(this.scene)
       this.field.stamp(p, r)
       return
@@ -228,13 +250,10 @@ export class Drops {
     const lateral = Math.hypot(v.x, v.z)
     const stretch = Math.min(2.22, 1 + lateral / Math.max(1.05, Math.abs(v.y)))
     t.rotation.set(-Math.PI / 2, 0, -Math.atan2(v.z, v.x) + 0.33 * (Math.random() - 0.5))
-    t.scale.set(r * (6 + Math.random() * 9) * stretch, r * (5 + Math.random() * 6), 1)
-    if (wall) {
-      t.position.copy(p).addScaledVector(wall, 0.005)
-      t.quaternion.setFromUnitVectors(planeNormal, wall)
-      t.rotateZ((Math.random() - 0.5) * 0.24)
-      t.scale.set(r * 11, r * (13 + 10 * Math.abs(v.y)), 1)
-    }
+    const width = r * (5.6 + Math.random() * 3.8 + Math.min(3, Math.abs(v.y) * 0.65))
+    t.scale.set(width * stretch, width * (0.72 + Math.random() * 0.33), 1)
+    this.deposit.setX(this.cursor, this.clock.value)
+    this.deposit.needsUpdate = true
     this.spots.setColorAt(this.cursor, new T.Color().setScalar(0.64 + Math.random() * 0.62))
     this.spots.instanceColor.needsUpdate = true
     t.updateMatrix()
@@ -244,6 +263,7 @@ export class Drops {
     this.spots.count = Math.min(MAX_SPOTS, this.spots.count + 1)
   }
   tick(dt) {
+    this.clock.value += dt
     for (const t of this.teeth) {
       if (!t.mesh.visible || t.rest) continue
       const p = t.mesh.position
@@ -323,31 +343,15 @@ export class Drops {
     for (let i = this.flying.length - 1; i >= 0; i--) {
       const { p, v, r } = this.flying[i]
       // Finer particles decelerate faster. Intersect the actual path
-      // with the floor or wall so the imprint stays at first contact.
+      // with the ground so the imprint stays at first contact.
       v.multiplyScalar(1 / (1 + (dt * 0.00019 * v.length()) / r))
       v.y -= 9.81 * dt
       p.addScaledVector(v, dt)
-      let wall,
-        overshoot = 0
-      if (p.x < left) {
-        wall = walls[0]
-        overshoot = left - p.x
-      } else if (p.x > right) {
-        wall = walls[1]
-        overshoot = p.x - right
-      } else if (p.z < back) {
-        wall = walls[2]
-        overshoot = back - p.z
-      } else if (p.z > front) {
-        wall = walls[3]
-        overshoot = p.z - front
-      }
       const h = ground(p.x, p.z) + r
       const floorTime = p.y <= h && v.y < 0 ? Math.min(dt, (p.y - h) / v.y) : -1
-      const wallTime = wall ? Math.min(dt, overshoot / Math.max(0.0001, -v.dot(wall))) : -1
-      if (wall || floorTime >= 0) {
-        p.addScaledVector(v, -Math.max(floorTime, wallTime))
-        this.stain(p, r, v, wallTime > floorTime ? wall : null)
+      if (floorTime >= 0) {
+        p.addScaledVector(v, -floorTime)
+        this.stain(p, r, v)
         this.flying.splice(i, 1)
         continue
       }

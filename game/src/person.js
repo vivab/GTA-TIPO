@@ -493,17 +493,8 @@ export class Person {
       r.position.x = hip.x + offset.x
       r.position.z = hip.z + offset.z
     } else r.position.add(move)
-    r.position.x = clamp(r.position.x, -6.56, 12.55)
-    r.position.z = clamp(r.position.z, -6.1, 13)
-    // Stair treads are 0.18m high. A sideways step into the staircase can
-    // change the height map by more than 2m; reject that move, but allow
-    // sliding along the edge and normal ascending/descending steps.
-    const floor = ground(previous.x, previous.z)
-    if (Math.abs(ground(r.position.x, r.position.z) - floor) > 0.25) {
-      if (Math.abs(ground(previous.x, r.position.z) - floor) <= 0.25) r.position.x = previous.x
-      else if (Math.abs(ground(r.position.x, previous.z) - floor) <= 0.25) r.position.z = previous.z
-      else r.position.copy(previous)
-    }
+    r.position.x = clamp(r.position.x, bounds[0] + 0.45, bounds[1] - 0.45)
+    r.position.z = clamp(r.position.z, bounds[2] + 0.45, bounds[3] - 0.45)
     this.gaitVelocity.lerp(
       r.position.clone().sub(previous).setY(0).divideScalar(dt),
       1 - Math.exp(-dt * 10),
@@ -640,10 +631,8 @@ export class Person {
   footTarget(k) {
     return this.plants[k].point
   }
-  // Seek the nearest reachable point on a wall or a heavy prop.
   brace(k, a, dt) {
-    const shoulder = pos(a),
-      [left, right, back, front] = bounds
+    const shoulder = pos(a)
     const hand = (this.support[k] ??= { weight: 0, point: new V() })
     let closest = 0.59,
       goal
@@ -655,8 +644,6 @@ export class Person {
       }
     }
     if (this.phase === 'stumble') {
-      for (const x of [left + 0.08, right - 0.08]) consider(new V(x, shoulder.y - 0.12, shoulder.z))
-      for (const z of [back + 0.12, front - 0.12]) consider(new V(shoulder.x, shoulder.y - 0.12, z))
       for (const { body, col, size } of this.props) {
         if (size > 0.2) {
           const hit = col.projectPoint(shoulder, false)
@@ -684,7 +671,7 @@ export class Person {
       ? 1
       : rise
         ? 1 - smoothstep(u, 0.53, 1)
-        : weakness * 0.26 + Math.min(0.62, this.bend || 0)
+        : weakness * 0.26 + Math.min(0.76, this.bend || 0)
     const shift = this.walk * Math.sin(this.stride)
     const phase = this.attackPoint ? 1 - this.swingTime / this.swingLength : 0
     const punch = smoothstep(phase, 0.1, 0.44) * (1 - smoothstep(phase, 0.53, 0.97))
@@ -914,6 +901,7 @@ export class Person {
       this.pendingResume = false
     }
     this.body.constrainNeck()
+    this.body.constrainExtension()
     this.body.read(this.phase === 'rise' || this.phase === 'sit')
     this.sections.sync()
     this.root.updateMatrixWorld(true)

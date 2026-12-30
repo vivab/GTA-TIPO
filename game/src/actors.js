@@ -27,14 +27,8 @@ export function fight(a, actors, dt, player = null) {
     target = null
   function consider(candidate, aim, bias = 0) {
     const distance = aim.clone().sub(a.root.position).setY(0).length()
-    // Prefer a free opponent to a scrum, especially around a prone target.
-    const sharing = actors.filter(
-      (other) => other !== a && other.target === candidate && other.phase === 'idle',
-    ).length
-    const down = candidate.phase === 'fall' || candidate.phase === 'sit'
-    if (down && sharing > 0) return
-    const score =
-      distance + bias + (candidate === a.target ? -0.34 : 0) + sharing * 0.88 + (down ? 1.22 : 0)
+    // No target reservation. Friends can converge from different sides.
+    const score = distance + bias + (candidate === a.target ? -0.34 : 0)
     if (score >= best) return
     best = score
     nearest = distance
@@ -77,19 +71,7 @@ export function fight(a, actors, dt, player = null) {
     route.side *= -1
   }
   const low = a.enemy.y - a.root.position.y < 0.76
-  if (low && nearest < 1.16) a.bend = T.MathUtils.damp(a.bend, 0.57, 15, dt)
-  const waiting = actors.some(
-    (other) =>
-      other !== a &&
-      other.target === target &&
-      other.phase === 'idle' &&
-      other.swingTime > 0 &&
-      other.root.position.distanceTo(a.root.position) < (low ? 1.65 : 0.86),
-  )
-  if (waiting && !a.swingTime) {
-    route.turn = Math.max(route.turn, 0.21)
-    return
-  }
+  if (low && nearest < 1.16) a.bend = T.MathUtils.damp(a.bend, 0.85, 22, dt)
   const facing = a.enemy.clone().sub(a.root.position).setY(0).normalize()
   if (nearest > (a.swingTime ? 1.04 : 0.91) || facing.dot(a.root.getWorldDirection(new V())) < 0.77) {
     a.swingTime = 0

@@ -110,7 +110,7 @@ test('blink, breathing, fingers and defensive IK', async () => {
   npc.body.follow(true)
   npc.push(new V(-1, 0, 0), 0.7)
   step(12, new V(-6.55, 1.5, 2))
-  assert.ok(npc.support[-1].weight > 0.65)
+  assert.equal(npc.support[-1].weight, 0) // No invisible wall to lean on.
   world.free()
 })
 test('approaching prop triggers a defensive response and impact', async () => {
@@ -370,6 +370,15 @@ test('neck and head stay within the parent joint stops during ragdoll', async ()
   for (let i = 0; i < 105; i++) {
     if (i % 20 === 0) npc.body.parts[5].body.setAngvel(new V(32, 70, -42), true)
     step(1)
+    for (const { body, parent, name, off } of npc.body.parts) {
+      if (!body.isDynamic() || !/^upperarm|^thigh/.test(name)) continue
+      const dir = off
+        .clone()
+        .normalize()
+        .applyQuaternion(new Quaternion().copy(body.rotation()))
+        .applyQuaternion(new Quaternion().copy(parent.body.rotation()).invert())
+      assert.ok(dir.z >= (name.startsWith('upperarm') ? -0.551 : -0.381), name)
+    }
     for (const { body, parent, limit } of npc.body.parts.slice(4, 6)) {
       const q = new Quaternion()
         .copy(parent.body.rotation())
@@ -451,30 +460,19 @@ test('coordinated foot placement keeps a planted foot still while alternating st
   world.free()
 })
 
-test('stair approach permits normal treads but not an abrupt sideways height jump', async () => {
+test('the meadow stays flat across the old stair footprint', async () => {
   const { npc, step, world } = await create()
-  for (let i = 0; i < 12; i++) {
-    const h = (i + 1) * 0.18
-    world.createCollider(
-      R.ColliderDesc.cuboid(1.45, h / 2, 0.16).setTranslation(4.1, h / 2, -0.94 - i * 0.32),
-    )
-  }
-  npc.home = new V(2, 0, -4.5)
-  npc.reset()
-  npc.hostile = true
-  npc.enemy = new V(4.8, 3.3, -4.5)
-  step(180)
-  assert.ok(npc.root.position.x < 2.67 && npc.root.position.y < 0.1)
+  const { ground } = await import('../src/room.js')
   npc.home = new V(4.1, 0, 0.2)
   npc.reset()
   npc.hostile = true
-  npc.enemy = new V(4.1, 3.5, -4.6)
+  npc.enemy = new V(4.1, 1.3, -4.6)
   step(300)
-  console.log('stair approach', npc.root.position.toArray())
-  assert.ok(npc.root.position.z < -2.0 && npc.root.position.y > 0.65)
+  assert.ok(npc.root.position.z < -2)
+  near(npc.root.position.y, 0)
+  assert.equal(ground(4.1, -4), 0)
   world.free()
 })
-
 test('get-up recenters without a pose snap and hands off to dynamic bodies', async () => {
   const { npc, step, world } = await create()
   const tracked = ['pelvis', 'head', 'foot_l', 'foot_r', 'hand_l', 'hand_r']
@@ -1392,14 +1390,14 @@ test('a severed arm stays on the ground through recovery, a lost leg prevents st
   assert.ok(npc.b.foot_r.getWorldPosition(new V()).y < 0.15)
   world.free()
 })
-test('spray hits room walls and both moving cut surfaces continue emitting', async () => {
+test('spray crosses the former wall and both moving cut surfaces continue emitting', async () => {
   const { npc, world } = await create()
   const { Drops } = await import('../src/drops.js')
   const blood = (npc.blood = new Drops(new Scene(), npc))
   blood.spray(new V(12.99, 1, 0), new V(1, 0, 0), 5, 4, 0.02)
   blood.tick(1 / 60)
-  assert.equal(blood.spots.count, 5)
-  near(blood.spots.instanceMatrix.array[12], 12.995, 0.001)
+  assert.equal(blood.spots.count, 0)
+  assert.ok(blood.flying.every((d) => d.p.x > 13))
   blood.reset()
   strikeBlade(npc, bladeHit(npc, 'neck', 'neck_01'), 10)
   assert.equal(npc.health.dead, true)
@@ -1491,7 +1489,7 @@ test('new surface marks remain distinct beyond the old 48 hit limit', async () =
   near(layer.woundTable.value.image.data[59 * 12], 0.205)
   world.free()
 })
-test('fighters spread out and only one pursues a grounded opponent', async () => {
+test('fighters may share both grounded and standing targets', async () => {
   const { npc, world } = await create()
   const { fight } = await import('../src/actors.js')
   const { copyRig } = await import('../src/actors.js')
@@ -1504,11 +1502,17 @@ test('fighters spread out and only one pursues a grounded opponent', async () =>
     n.reset()
     group.push(n)
   }
-  npc.phase = 'fall'
-  for (const n of group) fight(n, group, 1 / 60)
-  assert.equal(group.filter((n) => n.target === npc).length, 1)
-  npc.phase = 'idle'
-  for (const n of group) fight(n, group, 1 / 60)
-  assert.equal(group.filter((n) => n.target === npc).length, 2)
+  for (const phase of ['fall', 'idle']) {
+    npc.phase = phase
+    for (const n of group.slice(1)) {
+      n.root.position.set(Math.sign(n.home.x) * 0.69, 0, 0)
+      n.root.lookAt(0, 0, 0)
+      n.cool = 0
+      n.swingTime = 0
+      fight(n, group, 1 / 60)
+      assert.equal(n.target, npc)
+      assert.ok(n.swingTime > 0)
+    }
+  }
   world.free()
 })

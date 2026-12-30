@@ -1,3 +1,4 @@
+import { fabric } from './wardrobe.js'
 import * as T from 'three'
 import { maxMarks } from './impact.js'
 
@@ -265,6 +266,8 @@ export class Skin {
             )
           return
         }
+        const outfit = mat.userData.outfit
+        if (outfit) for (const [key, value] of Object.entries(outfit)) shader.uniforms[key] = { value }
         Object.assign(shader.uniforms, this.layers[mat.name])
         shader.vertexShader =
           defs +
@@ -298,6 +301,7 @@ export class Skin {
         shader.fragmentShader =
           vary +
           defs +
+          (outfit ? 'uniform vec3 shirt,pants,trim;uniform int pattern;\n' : '') +
           shader.fragmentShader
             .replace(
               '#include <color_fragment>',
@@ -307,6 +311,7 @@ export class Skin {
                   : mat.name === 'Hair'
                     ? '#define SCALP\n'
                     : '') +
+                (outfit ? fabric : '') +
                 colour,
             )
             .replace(

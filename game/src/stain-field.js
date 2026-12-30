@@ -1,8 +1,7 @@
 import * as T from 'three'
-import { bounds, ground } from './room.js'
+import { bounds } from './room.js'
 
-// Overflow splashes are stamped into a fixed room-space mask. Its triangles
-// follow the floor and stair treads, so new spots can be added indefinitely.
+// A bounded field accumulates overflow staining in world space.
 const size = 1024
 const [left, right, back, front] = bounds
 let geometry
@@ -24,10 +23,6 @@ function surface() {
     }
   }
   tile(left, back, right, front, 0)
-  for (let i = 0; i < 12; i++) {
-    const z = -0.78 - 0.32 * i
-    tile(2.65, i === 11 ? back : z - 0.32, 5.55, z, ground(4, z - 0.15))
-  }
   geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
   geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
@@ -44,8 +39,8 @@ export class StainField {
       surface(),
       new T.MeshStandardMaterial({
         alphaMap: mask,
-        color: 0x59080c,
-        roughness: 0.39,
+        color: 0x390708,
+        roughness: 0.81,
         transparent: true,
         alphaTest: 0.06,
         depthWrite: false,
@@ -64,7 +59,7 @@ export class StainField {
   stamp(p, r) {
     const x = ((p.x - left) * size) / (right - left),
       z = ((p.z - back) * size) / (front - back)
-    const radius = 0.68 + Math.min(3, r * 310)
+    const radius = 0.63 + Math.min(2.4, r * 165)
     for (let j = Math.max(0, Math.floor(z - radius)); j < Math.min(z + radius, size); j++)
       for (let i = Math.max(0, Math.floor(x - radius)); i < Math.min(x + radius, size); i++) {
         const d = Math.hypot(i + 0.5 - x, j + 0.5 - z) / radius
