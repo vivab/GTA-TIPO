@@ -623,28 +623,109 @@ input {
 #modes #clearRoom {
   color: #ffafa2;
 }
-#modes #rules {
-  min-height: clamp(142px, 41dvh, 172px);
+#brand #shield {
+  width: 1.28em;
+  margin-left: -0.32em;
+}
+#shield[hidden],
+#prone[hidden] {
+  display: none;
+}
+#batch {
+  margin: 0;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 36px;
+  color: white;
+}
+#batch input {
+  margin: 0;
+  width: 17px;
+  height: 17px;
+}
+#rules:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-bottom: 7px;
 }
 #rules label {
-  padding: 16px 14px;
+  margin: 0;
+  display: grid;
+  grid-template-columns: 23px 1fr 30px;
+  gap: 10px;
+  min-height: clamp(69px, 20dvh, 88px);
+  padding: 10px 12px;
   border: 1px solid #ffffff1a;
-  background: #ffffff09;
   border-radius: 12px;
+  background: linear-gradient(145deg, #2c3438, #21272a);
+  font-size: 14px;
+  line-height: 1.2;
   font-weight: bold;
   cursor: pointer;
-  align-items: center;
+}
+#rules svg {
+  width: 23px;
+  fill: none;
+  stroke: #b1c1c6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+#rules label:has(input:checked) {
+  background: #393226;
+  border-color: #ffc04a99;
 }
 #rules input {
-  width: 23px;
-  height: 23px;
+  appearance: none;
+  -webkit-appearance: none;
   margin: 0;
-  accent-color: var(--a);
+  width: 32px;
+  height: 19px;
+  border-radius: 14px;
+  padding: 3px;
+  background: #647076;
+  cursor: pointer;
 }
-#rules p {
-  line-height: 1.55;
-  color: #c2cccf;
-  margin: 14px 5px;
+#rules input:before {
+  content: '';
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: white;
+}
+#rules input:checked {
+  background: var(--a);
+}
+#rules input:checked:before {
+  transform: translateX(13px);
+  background: #191b1d;
+}
+#rules label:has(input:checked) svg {
+  stroke: var(--a);
+}
+#rules small {
+  display: block;
+  margin-top: 5px;
+  color: #c0cbcf;
+}
+#slow.stopped {
+  background: var(--a);
+  color: #171a1c;
+}
+#actions.flying :is(#jump, #duck) {
+  color: #ffcb60;
+  border-color: #ffbf3b;
+  background: #141a1de6;
+}
+@media (max-width: 500px) {
+  #rules:not([hidden]) {
+    grid-template-columns: 1fr;
+  }
+  #rules label {
+    min-height: 60px;
+  }
 }
 @media (max-width: 500px) {
   #modes {

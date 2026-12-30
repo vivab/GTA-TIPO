@@ -9,6 +9,8 @@ export class PlayerTarget {
   constructor(position) {
     this.position = position
     this.enabled = false
+    this.immortal = false
+    this.flying = false
     this.flash = 0
     this.recoil = new V()
     this.hits = 0
@@ -35,7 +37,7 @@ export class PlayerTarget {
     return p
   }
   strike({ zone = 'chest' }, dir, power) {
-    if (!this.available || this.trauma.wait > 0) return
+    if (this.immortal || !this.available || this.trauma.wait > 0) return
     this.hits++
     this.flash = Math.min(1, 0.42 + power * 0.54)
     this.recoil.addScaledVector(dir.clone().setY(0).normalize(), 1 + 1.55 * power).clampLength(0, 3.8)

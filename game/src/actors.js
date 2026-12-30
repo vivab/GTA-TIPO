@@ -7,7 +7,6 @@ export function copyRig(model, hostile, friendly = false) {
   rig.traverse((o) => {
     if (!o.isMesh) return
     o.material = o.material.clone()
-    if (['Skin', 'Lashes'].includes(o.material.name)) o.geometry = o.geometry.clone()
     if (friendly && o.material.name === 'Sport') o.material.color.setRGB(0.62, 1.55, 0.29)
     if (hostile && o.material.name === 'Sport') o.material.color.setRGB(3.2, 0.26, 0.18)
   })
@@ -35,7 +34,8 @@ export function fight(a, actors, dt, player = null) {
     target = candidate
     a.enemy = aim
   }
-  if (a.hostile && player?.available) consider(player, player.aim(false), -0.35)
+  if (a.hostile && player?.available && (!player.flying || player.position.y - a.root.position.y < 2.5))
+    consider(player, player.aim(false), -0.35)
   for (const n of actors) {
     if (!!n.hostile === !!a.hostile || n.health.dead || n.trauma.sleep > 0) continue
     const protect = a.friendly && player?.enabled && n.target === player

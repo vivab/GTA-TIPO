@@ -15,13 +15,35 @@ export class PlayerMotion {
     this.bob = 0
     this.clock = 0
   }
-  step(camera, velocity, actors, held, duck, dt, low = false) {
+  // Use the player's actual altitude while flying or landing. Sweep
+  // vertically against props so descending onto a crate stops at its top.
+  altitude(camera, base, dy, actors, held) {
+    const floor = ground(camera.x, camera.z)
+    if (dy < 0) {
+      const shape = this.standing
+      const center = new Vector3(camera.x, base + shape.halfHeight + clearance, camera.z)
+      for (const item of this.objects) {
+        if (item === held) continue
+        const hit = item.col.contactShape(shape, center, identity, clearance - dy)
+        if (hit && hit.normal1.y > 0.05)
+          dy = Math.max(dy, Math.min(0, (clearance - hit.distance) / hit.normal1.y))
+      }
+      for (const actor of actors) {
+        if (actor.phase === 'fall') continue
+        const p = actor.root.position
+        if (base >= p.y + 1.79 && Math.hypot(camera.x - p.x, camera.z - p.z) < 0.47)
+          dy = Math.max(dy, p.y + 1.8 - base)
+      }
+    }
+    return Math.max(floor, Math.min(4.72, base + dy))
+  }
+  step(camera, velocity, actors, held, duck, dt, low = false, altitude = null) {
     const move = velocity.clone().setY(0).multiplyScalar(dt)
     if (move.lengthSq() < 1e-12) {
       this.bob = 0
       return camera.clone()
     }
-    const base = ground(camera.x, camera.z)
+    const base = altitude ?? ground(camera.x, camera.z)
     const shape = low ? this.crawling : duck ? this.ducking : this.standing
     const center = new Vector3(camera.x, base + shape.halfHeight + 0.004, camera.z)
     const planes = []
@@ -39,7 +61,7 @@ export class PlayerMotion {
         })
     }
     for (const actor of actors) {
-      if (actor.phase === 'fall') continue
+      if (actor.phase === 'fall' || base >= actor.root.position.y + 1.79) continue
       const normal = camera.clone().sub(actor.root.position).setY(0)
       const gap = normal.length() - 0.47
       if (gap < reach) planes.push({ normal: normal.normalize(), gap: Math.max(0, gap) })
@@ -72,7 +94,7 @@ export class PlayerMotion {
     }
     const distance = next.distanceTo(camera)
     this.clock += distance * 4
-    this.bob = (Math.sin(this.clock) * 0.012 * distance) / dt
+    this.bob = altitude == null ? (Math.sin(this.clock) * 0.012 * distance) / dt : 0
     return next
   }
 }

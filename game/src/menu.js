@@ -1,6 +1,7 @@
 import { $ } from './input.js'
 
-export function setupMenu(actors, player, act) {
+export const maxActors = 10
+export function setupMenu(actors, player, act, setMode) {
   const menu = $('modes')
   const tabs = ['spawn', 'weapons', 'server']
   function select(key) {
@@ -12,7 +13,7 @@ export function setupMenu(actors, player, act) {
   }
   for (const key of tabs) $(key).onclick = () => select(key)
   $('menu').onclick = () => {
-    $('population').textContent = actors.length + ' / 4 NPC'
+    $('population').textContent = actors.length + ' / ' + maxActors + ' NPC'
     select('spawn')
     menu.showModal()
   }
@@ -23,13 +24,16 @@ export function setupMenu(actors, player, act) {
       menu.close()
       act(id)
     }
+  for (const id of ['immortal', 'freeze', 'flight']) {
+    const option = $(id)
+    option.checked = false
+    option.onchange = () => setMode(id, option.checked)
+  }
   const toggle = $('react')
   toggle.checked = localStorage.kineticReactions === 'on'
   function apply() {
     player.enabled = toggle.checked
-    $('reactionInfo').textContent = player.enabled
-      ? 'Агрессоры могут атаковать вас. Дружелюбные NPC в зелёном в первую очередь защищают вас.'
-      : 'NPC сражаются только между собой. Вы можете наблюдать за ними и взаимодействовать с предметами.'
+    $('reactionInfo').textContent = player.enabled ? 'Вас могут атаковать' : 'Бой только между NPC'
     if (!player.enabled) {
       player.flash = 0
       player.recoil.setScalar(0)

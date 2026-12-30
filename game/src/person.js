@@ -41,6 +41,8 @@ function reach(a, b, c, target, pole) {
 export class Person {
   constructor(scene, model, world, R, props, supports = []) {
     this.root = model
+    this.bounds = new T.Box3()
+    this.boundPoint = new V()
     scene.add(model)
     this.b = {}
     this.morph = []
@@ -68,6 +70,7 @@ export class Person {
     this.grip = new FallGrip(this)
     this.contacts = new PropContacts(this)
     this.body.follow(true)
+    this.updateBounds()
   }
   reset() {
     this.sections?.reset()
@@ -124,7 +127,18 @@ export class Person {
     if (this.body) {
       this.pose(0, new V(0, 1.6, 3))
       this.body.follow(true)
+      this.updateBounds()
     }
+  }
+  // An actor may have parts far from its pelvis. Derive a conservative
+  // broad-phase box from the live rig rather than the original bind pose.
+  updateBounds() {
+    this.bounds.makeEmpty()
+    for (const { bone } of this.body.parts)
+      this.bounds.expandByPoint(this.boundPoint.setFromMatrixPosition(bone.matrixWorld))
+    for (const { bone } of this.sections.digits)
+      this.bounds.expandByPoint(this.boundPoint.setFromMatrixPosition(bone.matrixWorld))
+    this.bounds.expandByScalar(0.39)
   }
   hear(source) {
     this.sound = source.clone()
@@ -846,6 +860,7 @@ export class Person {
     this.sections.sync()
     this.root.updateMatrixWorld(true)
     this.contacts.after()
+    this.updateBounds()
     const hip = pos(this.b.pelvis)
     this.shadow.position.set(hip.x, ground(hip.x, hip.z) + 0.007, hip.z)
     this.feet.forEach((m, i) => {

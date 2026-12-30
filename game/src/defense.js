@@ -37,7 +37,7 @@ function nearest(n, actors, arms, player) {
   }
   if (n.hostile && player?.available) {
     const p = player.position
-    const base = ground(p.x, p.z)
+    const base = player.flying ? p.y - 1.47 : ground(p.x, p.z)
     consider(player, player.aim(false), 'chest')
     if (p.y - base > 0.65)
       consider(player, new V(p.x, base + 0.4, p.z), n.root.position.x < p.x ? 'shin_l' : 'shin_r')

@@ -37,6 +37,19 @@ const icons = {
     'M6.5 13.5v-8a1.7 1.7 0 0 1 3.4 0V11 3.7a1.7 1.7 0 0 1 3.4 0V11 4.8a1.7 1.7 0 0 1 3.4 0v7-4.5a1.7 1.7 0 0 1 3.4 0v7.9a7 7 0 0 1-7 7h-.6c-3.5 0-5.3-2-7.3-5l-2.5-4A1.7 1.7 0 0 1 5.3 11z',
   ],
 }
+export function flightIcons(on) {
+  for (const [id, title, path] of [
+    ['jump', 'Подняться', 'M12 21V3m-7 7 7-7 7 7M5 17l7-7 7 7'],
+    ['duck', 'Снизиться', 'M12 3v18m-7-7 7 7 7-7M5 7l7 7 7-7'],
+  ]) {
+    const button = $(id)
+    button.title = on ? title : icons[id][0]
+    button.setAttribute('aria-label', button.title)
+    button.querySelector('path').setAttribute('d', on ? path : icons[id][1])
+  }
+  $('actions').classList.toggle('flying', on)
+  $('prone').hidden = on
+}
 export function controls(act, look) {
   const keys = {},
     stick = { x: 0, y: 0 }
@@ -54,14 +67,17 @@ export function controls(act, look) {
     KeyR: 'reset',
     KeyT: 'slow',
   }
-  const charge = {}
+  const charge = {},
+    held = {}
   function press(id) {
+    held[id] = true
     if (id === 'push' || id === 'strike') {
       charge[id] = performance.now()
       $(id).classList.add('active')
     } else act(id)
   }
   function release(id) {
+    if (id) held[id] = false
     if (charge[id] != null) {
       $(id).classList.remove('active')
       act(id, performance.now() - charge[id])
@@ -89,6 +105,7 @@ export function controls(act, look) {
     }
     btn.onpointerup = () => release(id)
     btn.onpointercancel = () => {
+      held[id] = false
       btn.classList.remove('active')
       delete charge[id]
     }
@@ -115,6 +132,7 @@ export function controls(act, look) {
   }
   window.onblur = () => {
     for (const k in keys) keys[k] = false
+    for (const id in held) held[id] = false
     stick.x = stick.y = 0
     for (const id of Object.keys(charge)) {
       delete charge[id]
@@ -174,5 +192,5 @@ export function controls(act, look) {
     tap = null
   }
   $('close').onclick = () => $('settings').close()
-  return { keys, stick }
+  return { keys, stick, held }
 }

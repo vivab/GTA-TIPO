@@ -1,11 +1,20 @@
 import * as T from 'three'
 import { maxMarks } from './impact.js'
 
-// Split the original eyelid shape left/right, then give lips, teeth and
-// tongue their own displacement field driven by one jaw opening value.
+// All NPCs can share the split eyelids and other immutable vertex buffers.
+// Morph influences live on each mesh. Section cuts allocate their own geometry.
+const prepared = new WeakMap()
 function expressions(mesh) {
-  const g = mesh.geometry,
-    name = mesh.material.name
+  const source = mesh.geometry
+  const cached = prepared.get(source)
+  if (cached) {
+    mesh.geometry = cached
+    mesh.updateMorphTargets()
+    return
+  }
+  const name = mesh.material.name
+  const g = (mesh.geometry = ['Skin', 'Lashes'].includes(name) ? source.clone() : source)
+  prepared.set(source, g)
   const p = g.attributes.position
 
   const attributes = (g.morphAttributes.position ??= [])
