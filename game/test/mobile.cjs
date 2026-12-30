@@ -24,7 +24,7 @@ const assert = require('node:assert')
     })
     await p.goto(process.env.TEST_URL || 'http://127.0.0.1:3000')
     await p.waitForFunction(() => window.lab, {}, { polling: 100, timeout: 90000 })
-    await p.screenshot({ path: 'test-phone.jpg', quality: 94 })
+    await p.screenshot({ timeout: 90000, path: 'test-phone.jpg', quality: 94 })
     const tap = async (id) => {
       let b = await p.locator('#' + id).boundingBox()
       await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2)
@@ -309,6 +309,11 @@ const assert = require('node:assert')
     assert(await p.evaluate(() => !lab.player.prone && lab.camera.position.y > 1.4))
     await toggle()
     await p.evaluate(() => {
+      // A nearby ally can now interrupt this duel before the blackout.
+      // Give the player and attacker room for the full recovery test.
+      const ally = lab.actors[3]
+      ally.home.set(-18, 0, 18)
+      ally.reset()
       lab.actors[1].reset()
       lab.camera.position.set(7, 1.47, 5.75)
     })
@@ -331,7 +336,7 @@ const assert = require('node:assert')
           lab.camera.position.y < 0.3,
       ),
     )
-    await p.screenshot({ path: 'test-blackout.jpg', quality: 90 })
+    await p.screenshot({ timeout: 90000, path: 'test-blackout.jpg', quality: 90 })
     for (let i = 0; i < 6; i++) await p.touchscreen.tap(420, 198)
     assert(await p.evaluate((before) => lab.player.remaining < before - 1, remaining))
     await step(Math.ceil(remaining * 60))

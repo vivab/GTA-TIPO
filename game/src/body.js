@@ -150,16 +150,19 @@ export class Body {
   }
   // A damped velocity servo drives the dynamic links towards the IK pose.
   // Rapier solves the joints and contacts after these bounded corrections.
-  drive(strength, dt) {
+  drive(strength, dt, running = 0) {
     const gain = 0.32 + 0.32 * strength
     for (const { body, bone, q, off, detached } of this.parts) {
       if (detached) continue
       const target = bone.getWorldQuaternion(new Q()).multiply(q.clone().invert())
       const com = bone.getWorldPosition(new V()).add(off.clone().applyQuaternion(target))
+      // The swing foot must overtake the pelvis and catch the next plant
+      // while the other foot stays put. Keep the torso and arms bounded.
+      const swing = running * (bone.name.startsWith('foot') ? 1 : bone.name.startsWith('calf') ? 0.5 : 0)
       const v = com
         .sub(body.worldCom())
-        .multiplyScalar(23 * strength)
-        .clampLength(0, 4)
+        .multiplyScalar((23 + 9 * swing) * strength)
+        .clampLength(0, 4 + 4.6 * swing)
       v.lerp(vec(body.linvel()), 1 - gain)
       v.y += 9.81 * dt
       const err = target.multiply(rot(body.rotation()).invert())

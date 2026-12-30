@@ -9,8 +9,8 @@
     <meta name="theme-color" content="#262827" />
     <title>Kinetic — Лаборатория движения</title>
     <link rel="icon" href="data:," />
-    <script type="module" crossorigin src="./assets/index-DDf81MFi.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-xK8zPX3Z.css">
+    <script type="module" crossorigin src="./assets/index-BESf_m4I.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C8cHO4TI.css">
   </head>
   <body>
     <canvas id="view"></canvas>
@@ -101,8 +101,14 @@
               <path d="M3 21l-1-2 6-6 3 3-6 6zM9 12l9-9 4-1c-1 6-4 10-9 14z" /></svg
             >Кухонный нож
           </button>
+          <button id="pistol" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M3 5h18l1 5h-9l-3 10H4l3-10H3zM12 14h4l2-4m-4 0v2M6 5l-1 5m4-5-1 5m11-5V3" />
+            </svg>
+            Пистолет
+          </button>
         </div>
-        <footer>Выберите оружие и нажмите жёлтую кнопку для удара.</footer>
+        <footer>Нажмите жёлтую кнопку для удара или выстрела.</footer>
       </section>
       <section id="rules" hidden>
         <label>
@@ -152,7 +158,9 @@
       <p>
         Меню (M) — персонажи, оружие и правила игры. Нож (K) — взять или убрать кухонный нож. Жёлтая
         кнопка (H) — удар. Удерживайте 0,6 с для сильного удара. Вблизи можно коснуться конкретного места
-        на теле. Приближение (Z) удерживает лицо в кадре. Дистанция удара до 1,8 м.
+        на теле. Приближение (Z) удерживает лицо в кадре. Дистанция удара до 1,8 м. Пистолет (P) стреляет
+        по прицелу (H) или по точке касания экрана. Один выстрел за нажатие. Удар ногой (V) доступен
+        стоя, в пределах 1,24 м.
       </p>
       <p>
         Лёгкое попадание ненадолго задерживает подъём. Сильное может снова сбить NPC. Если до него

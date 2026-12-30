@@ -1,7 +1,10 @@
 import { combatAudio, recoveryView } from './recovery.js'
+import { playerKick } from './kick.js'
+import { live } from './life.js'
 import { TimeStop } from './time-stop.js'
 import { setupMenu, maxActors } from './menu.js'
 import { PlayerTarget, planCrowd } from './encounter.js'
+import { sidearm } from './pistol.js'
 import { kitchenKnife } from './knife.js'
 import { PlayerMotion } from './movement.js'
 import { defend } from './defense.js'
@@ -49,20 +52,23 @@ async function start() {
   dress(npc.root, 0, false, false)
   scene.add(camera)
   const blood = new Drops(scene, npc)
+  const kick = playerKick(npc.root, camera)
   const fist = makeFist(npc.root, camera)
   const knife = kitchenKnife(camera, fist.makeHand())
-  function equip(on) {
+  const pistol = sidearm(camera, fist.makeHand('pistol'))
+  function equip(id = 'unarmed') {
     pending = null
     fist.reset()
-    knife.equip(on)
-    $('knife').classList.toggle('active', on)
-    $('knife').setAttribute('aria-pressed', String(on))
-    $('unarmed').setAttribute('aria-pressed', String(!on))
-    $('strike').title = on ? 'Удар ножом' : 'Удар кулаком'
-    $('strike').setAttribute('aria-label', $('strike').title)
-    $('strike')
-      .querySelector('path')
-      .setAttribute('d', on ? $('knife').querySelector('path').getAttribute('d') : fistPath)
+    knife.equip(id === 'knife')
+    pistol.equip(id === 'pistol')
+    for (const name of ['unarmed', 'knife', 'pistol']) {
+      $(name).classList.toggle('active', name === id)
+      $(name).setAttribute('aria-pressed', String(name === id))
+    }
+    const button = $('strike')
+    button.title = { unarmed: 'Удар кулаком', knife: 'Удар ножом', pistol: 'Выстрел' }[id]
+    button.setAttribute('aria-label', button.title)
+    button.querySelector('path').setAttribute('d', $(id).querySelector('path').getAttribute('d'))
   }
   const actors = [npc],
     tool = scanner(camera)
@@ -85,7 +91,7 @@ async function start() {
       mode = key === 'off' ? null : key
       focusOn(false)
       tool.visible = !!mode
-      if (mode) equip(false)
+      if (mode) equip()
       if (mode && carry.held) {
         carry.grab(null)
         $('grab').classList.remove('active')
@@ -299,7 +305,7 @@ async function start() {
     notice = performance.now() + 1400
   }
   function strike(power, screen) {
-    if (pending || time.cooldown > 0) return
+    if (kick.active || pending || time.cooldown > 0) return
     camera.updateMatrixWorld(true)
     const dir = screen
       ? new V(screen.x, screen.y, 0.5).unproject(camera).sub(camera.position).normalize()
@@ -309,20 +315,38 @@ async function start() {
       carry.swing(power, dir)
       return
     }
+    if (pistol.equipped) {
+      if (!pistol.fire()) return
+      audio.shot()
+      const origin = camera.position.clone()
+      for (const listener of actors) {
+        if (!player.enabled || listener.root.position.distanceTo(origin) >= 12) continue
+        time.affect(listener, () => {
+          if (!player.enabled) return
+          listener.hear(origin)
+          listener.alarm = 3
+          if (listener.hostile)
+            listener.trail = { target: player, point: origin.clone(), until: listener.t + 5.8 }
+        })
+      }
+    }
+    const range = pistol.equipped ? 60 : 4.5
     const weapon = knife.equipped ? knife : fist
     let hit, who
     const ray = new T.Ray(camera.position, dir)
     for (const n of actors) {
-      if (n.bounds.distanceToPoint(camera.position) > 4.5 || !ray.intersectsBox(n.bounds)) continue
-      const h = pick(n.root, camera.position, dir, hit?.distance ?? 4.5)
+      if (n.bounds.distanceToPoint(camera.position) > range || !ray.intersectsBox(n.bounds)) continue
+      const h = pick(n.root, camera.position, dir, hit?.distance ?? range)
       if (h) {
         who = n
         hit = h
       }
     }
 
-    if (!time.frozen && who?.trauma.wait > 0) return
-    if (!hit || hit.distance > 1.8) {
+    const shot = pistol.equipped
+    if (shot && !hit) return message('Промах')
+    if (!shot && !time.frozen && who?.trauma.wait > 0) return
+    if (!shot && (!hit || hit.distance > 1.8)) {
       weapon.swing(dir, power, !!carry.actor)
       message(hit ? 'Подойдите ближе · до 1,8 м' : 'Промах')
       return
@@ -338,8 +362,19 @@ async function start() {
       (col) => !who.sections.owns(col) && !who.body.parts.some((p) => p.col.handle === col.handle),
     )
     if (obstruction) {
-      weapon.swing(dir, power, !!carry.actor)
+      if (!shot) weapon.swing(dir, power, !!carry.actor)
       message('Путь закрыт')
+      return
+    }
+    if (shot) {
+      npc = who
+      hit.weapon = 'pistol'
+      if (time.frozen) message('Выстрел после запуска времени')
+      // Gate the weapon itself, independently of other impacts on this NPC.
+      time.affect(who, () => {
+        who.trauma.wait = 0
+        who.strike(hit, dir, 1)
+      })
       return
     }
     const side = weapon.swing(dir, power, !!carry.actor)
@@ -395,7 +430,13 @@ async function start() {
       const row = document.createElement('li')
       row.textContent = [
         actors.length > 1 ? '№' + npc.id : '',
-        result.sharp ? 'Кухонный нож' : propNames[result.source],
+        result.weapon === 'kick'
+          ? 'Удар ногой'
+          : result.weapon === 'pistol'
+            ? 'Пистолет'
+            : result.sharp
+              ? 'Кухонный нож'
+              : propNames[result.source],
         result.label,
         result.event,
         npc.health.dead
@@ -411,11 +452,16 @@ async function start() {
       $('history').prepend(row)
       if ($('history').children.length > 8) $('history').lastChild.remove()
       const label = document.createElement('b')
-      label.textContent = result.sharp
-        ? 'Нож · ' + result.label
-        : result.source
-          ? propNames[result.source] + ' · ' + result.label
-          : result.label
+      label.textContent =
+        result.weapon === 'kick'
+          ? 'Нога · ' + result.label
+          : result.weapon === 'pistol'
+            ? 'Пистолет · ' + result.label
+            : result.sharp
+              ? 'Нож · ' + result.label
+              : result.source
+                ? propNames[result.source] + ' · ' + result.label
+                : result.label
       $('result').replaceChildren(label, document.createTextNode(result.event))
       resultUntil = performance.now() + 2300
       notice = 0
@@ -428,7 +474,8 @@ async function start() {
       if (id === 'recover') player.hurry()
       return
     }
-    if (player.rise && ['strike', 'push', 'grab', 'jump', 'prone', 'duck'].includes(id)) return
+    if (kick.active && ['push', 'jump', 'prone', 'duck', 'grab'].includes(id)) return
+    if (player.rise && ['kick', 'strike', 'push', 'grab', 'jump', 'prone', 'duck'].includes(id)) return
     if (player.flying && ['jump', 'duck', 'prone'].includes(id)) {
       if (id !== 'prone') {
         liftSign = id === 'jump' ? 1 : -1
@@ -444,19 +491,46 @@ async function start() {
         if (!focus && aimed) npc = aimed
         focusOn(!focus)
         break
+      case 'kick':
+        if (mode || duck || player.prone || player.flying || carry.held || Math.abs(vy) > 0.01)
+          return message('Для удара ногой встаньте на землю и освободите руки')
+        if (!pending && !kick.active && !time.cooldown) {
+          if (!kick.start(player)) return message('Недостаточно сил для удара')
+          focusOn(false)
+          fist.reset()
+        }
+        break
       case 'strike':
         strike(clamp(duration / 620, 0, 1), screen)
         break
       case 'menu':
         $('menu').click()
         break
+      case 'pistol':
+      case 'togglePistol':
       case 'toggleKnife':
       case 'unarmed':
       case 'knife':
         if (mode) $('off').click()
         if (carry.held) carry.grab(null)
-        equip(id === 'toggleKnife' ? !knife.equipped : id === 'knife')
-        message(knife.equipped ? 'Кухонный нож · нажмите кнопку удара' : 'Кулаки')
+        equip(
+          id === 'toggleKnife'
+            ? knife.equipped
+              ? 'unarmed'
+              : 'knife'
+            : id === 'togglePistol'
+              ? pistol.equipped
+                ? 'unarmed'
+                : 'pistol'
+              : id,
+        )
+        message(
+          pistol.equipped
+            ? 'Пистолет · нажмите для выстрела'
+            : knife.equipped
+              ? 'Кухонный нож · нажмите кнопку удара'
+              : 'Кулаки',
+        )
         break
       case 'gear':
         $('settings').showModal()
@@ -472,6 +546,7 @@ async function start() {
         if (carry.actor || carry.held?.detached) carry.grab(null)
         npc = aimed || npc
         time.cancel(npc)
+        kick.reset()
         npc.reset()
         if (knife.equipped) knife.equip(true)
         fist.reset()
@@ -517,7 +592,7 @@ async function start() {
         break
       case 'grab': {
         if (time.frozen && !carry.held) return message('Захват доступен после запуска времени')
-        if (knife.equipped) equip(false)
+        if (knife.equipped || pistol.equipped) equip()
         if (mode) $('off').click()
         const ray = new R.Ray(camera.position, dir)
         const h = world.castRay(ray, 3.65, true)
@@ -643,13 +718,18 @@ async function start() {
         ? 0.94
         : 1.47 - 1.235 * T.MathUtils.smoothstep(player.rise, 0, 0.88)
     c.y = T.MathUtils.damp(c.y, base + height + motion.bob, low ? 7 : 19, dt)
+    const kicked = kick.tick(dt, actors, player, time, message)
+    if (kicked) npc = kicked
+    $('kick').classList.toggle('active', kick.active)
     if (!time.frozen) carry.update(dt)
     if (pending && --pending.ticks === 0) contactStrike()
     if (!time.frozen) {
       planCrowd(actors, player)
       for (const n of actors) if (n.hostile) fight(n, actors, dt, player)
+      for (const n of actors) if (!n.hostile) fight(n, actors, dt, player)
+      player.aimedAt = player.enabled && pistol.equipped && !mode && !player.down ? aimed : null
+      live(actors, player, dt)
       for (const n of actors) {
-        if (!n.hostile) fight(n, actors, dt, player)
         defend(n, actors, dt, player)
         n.tick(dt, c, player.enabled)
       }
@@ -665,6 +745,7 @@ async function start() {
     aimFace()
     fist.tick(dt)
     knife.tick(dt)
+    pistol.tick(dt, !!player.down || kick.active)
     showRecovery(dt)
     const state = npc.trauma.down
     const condition = npc.grip.current?.latched
@@ -737,10 +818,12 @@ async function start() {
     sun.target.position.set(sx, 0, sz)
     sun.position.set(sx - 8, 12, sz + 5)
     renderer.render(scene, camera)
+    audio.voices(actors, camera, time.frozen || !!document.querySelector('dialog[open]'))
     requestAnimationFrame(frame)
   }
   if (import.meta.env.DEV)
     window.lab = {
+      audio,
       actors,
       blood,
       scene,
@@ -749,6 +832,8 @@ async function start() {
       props,
       carry,
       knife,
+      kick,
+      pistol,
       player,
       time,
       camera,

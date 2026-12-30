@@ -19,7 +19,7 @@ export function setupMenu(actors, player, act, setMode) {
   }
   $('dismiss').onclick = () => menu.close()
   $('cancelMode').onclick = () => $('off').click()
-  for (const id of ['unarmed', 'knife'])
+  for (const id of ['unarmed', 'knife', 'pistol'])
     $(id).onclick = () => {
       menu.close()
       act(id)
@@ -38,9 +38,15 @@ export function setupMenu(actors, player, act, setMode) {
       player.flash = 0
       player.recoil.setScalar(0)
       for (const n of actors) {
-        n.soundTime = 0
+        n.alarm = n.soundTime = 0
+        if (n.life?.playerThreat) {
+          n.life.flight = n.life.rest = n.life.yieldTime = 0
+          n.life.playerThreat = false
+        }
+        if (n.trail?.target === player) n.trail = null
         if (n.target === player) {
           n.target = n.enemy = n.attackPoint = null
+          n.kick = null
           n.swingTime = 0
         }
       }

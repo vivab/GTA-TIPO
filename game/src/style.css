@@ -810,3 +810,27 @@ input {
 #recovery [hidden] {
   display: none;
 }
+#actions #kick {
+  right: 2.52em;
+  bottom: 0.065em;
+  font-size: 1.07em;
+  color: #ffca59;
+  border-color: #ffd783c4;
+}
+#actions #kick.active {
+  background: #6e4610db;
+}
+#actions #duck {
+  right: 4.19em;
+  bottom: 0.11em;
+}
+#actions #grab {
+  bottom: 1.3em;
+  right: 2.66em;
+}
+@media (orientation: portrait) {
+  #actions #duck {
+    right: 2.75em;
+    bottom: 2.42em;
+  }
+}

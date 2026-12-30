@@ -3,7 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 const V = T.Vector3
 // Pose a copy of the right arm, then bake just that patch. The view model
 // shares the character's skin texture and has no separate simulation.
-export function makeFist(model, camera) {
+function bakeHand(model, pistol = false) {
   const rig = clone(model),
     get = (n) => rig.getObjectByName(n + '_r')
   const skin = rig.getObjectByName('Skin')
@@ -21,7 +21,7 @@ export function makeFist(model, camera) {
   const y = new V().crossVectors(z, x).normalize()
   x.crossVectors(y, z).normalize()
   const basis = new T.Matrix4().makeBasis(x, y, z).invert()
-  const pose = fingerPose(get, basis.clone().invert())
+  const pose = fingerPose(get, basis.clone().invert(), pistol)
   for (const [name, q] of Object.entries(pose)) rig.getObjectByName(name).quaternion.copy(q)
   rig.updateMatrixWorld(true)
   const indices = [],
@@ -49,6 +49,11 @@ export function makeFist(model, camera) {
   geo.setIndex(indices)
   geo.computeVertexNormals()
   const arm = new T.Mesh(geo, new T.MeshStandardMaterial({ map: skin.material.map, roughness: 0.71 }))
+  return arm
+}
+
+export function makeFist(model, camera) {
+  const arm = bakeHand(model)
   const hands = [arm, arm.clone()]
   camera.add(...hands)
   for (const hand of hands) hand.visible = false
@@ -58,8 +63,8 @@ export function makeFist(model, camera) {
   let age = 1,
     aim = new V()
   return {
-    makeHand() {
-      return arm.clone()
+    makeHand(grip) {
+      return grip === 'pistol' ? bakeHand(model, true) : arm.clone()
     },
     grip(tool) {
       const grip = arm.clone()
@@ -115,7 +120,7 @@ export function makeFist(model, camera) {
   }
 }
 
-function fingerPose(get, frame) {
+function fingerPose(get, frame, pistol = false) {
   // The four fingers close towards the palm. Keep the thumb outside
   // the curled fingers. Axes are expressed in the wrist's local frame.
   const pose = {}
@@ -138,6 +143,12 @@ function fingerPose(get, frame) {
             [spread, -0.13, 1],
             [spread, 0.84, 0.64],
           ]
+    // A straighter thumb rests against the frame, while the
+    // index finger sits further forward than the other three.
+    if (pistol && finger === 'thumb')
+      dirs.splice(0, 3, [-0.28, -0.85, -0.54], [-0.35, -0.65, -0.8], [-0.21, -0.19, -1])
+    if (pistol && finger === 'index')
+      dirs.splice(0, 3, [0.15, -0.58, -0.8], [0.16, -1, 0.18], [0.2, -0.18, 0.92])
     let parent = new T.Quaternion()
     for (let i = 0; i < 3; i++) {
       const bone = get(finger + '_0' + (i + 1))

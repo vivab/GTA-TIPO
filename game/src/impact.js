@@ -316,18 +316,22 @@ export class Trauma {
     const extra = hit.source ? Math.min(2.4, (hit.severity || 0) * 0.112) : 0
     const previous = this.regions.get(key)
     const sharp = hit.weapon === 'knife'
+    const shot = hit.weapon === 'pistol'
     const amount = landing
       ? 1 + 0.85 * charge + 2.6 * Math.max(0, charge - 0.62)
-      : sharp
-        ? 3.2 + charge
-        : 1 + 0.6 * charge + extra
+      : shot
+        ? 9
+        : sharp
+          ? 3.2 + charge
+          : 1 + 0.6 * charge + extra
     const load = (previous?.load || 0) + amount
-    const blunt = (previous?.blunt ?? previous?.load ?? 0) + (sharp ? 0 : amount)
+    const blunt = (previous?.blunt ?? previous?.load ?? 0) + (sharp || shot ? 0 : amount)
     const stage = Math.min(4, Math.floor(load))
     const covered = surface === 'Sport' || surface === 'Shoes'
     let event = covered ? 'Ушиб' : stages[stage]
     let tooth = 0
-    if (sharp) event = covered ? 'Надрез' : 'Порез'
+    if (shot) event = 'Попадание'
+    else if (sharp) event = covered ? 'Надрез' : 'Порез'
     else if (zone === 'teeth') {
       event = ['', 'Ушиб губы', 'Ссадина губы', 'Скол зуба', 'Скол и кровь'][stage]
       if (stage >= 3 && !this.chip) this.chip = point.x < 0 ? -1 : 1
@@ -365,11 +369,13 @@ export class Trauma {
     if (!hit.source) this.wait = sharp ? 0.4 : 0.255
     this.flinch = 1
     this.twist = (point.x > 0 ? 1 : -1) * (0.18 + 0.21 * charge)
-    const force = landing
-      ? 0.25 + 0.6 * charge
-      : hit.source
-        ? 1 + Math.min(1.7, (hit.severity || 0) * 0.049)
-        : 1
+    const force = shot
+      ? 1.43
+      : landing
+        ? 0.25 + 0.6 * charge
+        : hit.source
+          ? 1 + Math.min(1.7, (hit.severity || 0) * 0.049)
+          : 1
     this.shock = Math.min(
       1.52,
       this.shock + (0.18 + charge * 0.37) * (head ? 1 : zone === 'neck' ? 0.78 : 0.47) * force,
@@ -397,23 +403,25 @@ export class Trauma {
   // consciousness changes again on a disconnected part or a dead actor.
   passive(hit, power) {
     const sharp = hit.weapon === 'knife'
+    const shot = hit.weapon === 'pistol'
     this.wait = sharp ? 0.4 : 0.255
     return this.paint(
       {
         ...hit,
         sharp,
-        stage: sharp ? 4 : 1,
+        stage: sharp || shot ? 4 : 1,
         charge: power,
-        event: sharp ? 'Порез' : 'Ушиб',
+        event: shot ? 'Попадание' : sharp ? 'Порез' : 'Ушиб',
         passive: true,
       },
-      sharp ? 4 : 1 + 0.6 * power,
+      sharp || shot ? 4 : 1 + 0.6 * power,
     )
   }
   paint(result, amount) {
     const { point, surface, zone, key, sharp } = result
     const head = isHead(zone),
       landing = result.source === 'fall'
+    const shot = result.weapon === 'pistol'
     let stage = result.stage
     const location = point.clone()
     if (zone === 'eye') {
@@ -432,19 +440,21 @@ export class Trauma {
       (m) =>
         m.key === key && m.layer === layer && m.center.distanceTo(location) < (cloth ? 0.018 : 0.009),
     )
-    if (result.passive && !sharp) {
+    if (result.passive && !sharp && !shot) {
       result.stage = stage = Math.min(4, (old?.stage || 0) + 1)
       result.event = stages[stage]
     }
     // Fabric damage is local, independent of wear elsewhere in the same region.
-    const wear = (old?.wear || 0) + (sharp ? 6 : Math.min(2.4, amount))
+    const wear = (old?.wear || 0) + (sharp || shot ? 6 : Math.min(2.4, amount))
     const visible = cloth ? (wear >= 8 ? 4 : wear >= 5.4 ? 3 : wear >= 2 ? 2 : 1) : stage
     if (cloth) {
-      result.event = sharp
-        ? 'Разрез ткани'
-        : landing && visible === 1
-          ? 'Ушиб'
-          : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
+      result.event = shot
+        ? 'Пробита ткань'
+        : sharp
+          ? 'Разрез ткани'
+          : landing && visible === 1
+            ? 'Ушиб'
+            : ['', 'Потёртость', 'Разрыв ткани', 'Кровь на ткани', 'Пропитанная ткань'][visible]
       if (!result.passive) this.regions.get(key).event = result.event
     }
     const width =
@@ -457,9 +467,11 @@ export class Trauma {
             : head
               ? 0.021
               : 0.033) *
-      (1 + 0.12 * visible)
+      (1 + 0.12 * visible) *
+      (shot ? 0.66 : 1)
     if (old) {
-      if (visible >= 3 && old.stage < 3 && cloth) old.delay = sharp ? 1.1 : 2.1
+      if (shot) old.delay = 0
+      else if (visible >= 3 && old.stage < 3 && cloth) old.delay = sharp ? 1.1 : 2.1
       old.stage = visible
       old.wear = wear
       old.sharp ||= sharp
@@ -479,7 +491,7 @@ export class Trauma {
       stage: visible,
       sharp,
       wear,
-      delay: cloth && visible >= 3 ? (sharp ? 1.1 : 2.1) : 0,
+      delay: cloth && visible >= 3 && !shot ? (sharp ? 1.1 : 2.1) : 0,
       age: 0,
       width: cloth ? width * 1.65 : width,
       normal: ['eye', 'nose', 'teeth'].includes(zone) ? new V(0, 0, 1) : result.normal.clone(),

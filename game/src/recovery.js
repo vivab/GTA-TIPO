@@ -1,9 +1,10 @@
+import { dialogue } from './dialogue.js'
 import { MathUtils } from 'three'
 import { $ } from './input.js'
 
 // Browser audio starts on the first input gesture, including on iOS.
 export function combatAudio() {
-  let ctx, filter, master
+  let ctx, filter, master, report, voices
   function start() {
     const Audio = window.AudioContext || window.webkitAudioContext
     if (!Audio) return
@@ -14,10 +15,13 @@ export function combatAudio() {
       master = ctx.createGain()
       filter.connect(master).connect(ctx.destination)
       filter.frequency.value = 15000
+      voices = dialogue(ctx, filter)
     }
     if (ctx.state === 'suspended') ctx.resume().catch(() => {})
   }
   window.addEventListener('pointerdown', start, { passive: true })
+  // On touchscreens user activation can be granted only on release.
+  window.addEventListener('pointerup', start, { passive: true })
   window.addEventListener('keydown', start)
   function tone(freq, end, gain, seconds, delay = 0) {
     if (!ctx || ctx.state !== 'running') return
@@ -34,8 +38,32 @@ export function combatAudio() {
     source.stop(t + seconds + 0.01)
   }
   return {
+    voices(actors, camera, paused) {
+      voices?.(actors, camera, paused)
+    },
     whistle() {
       tone(1050, 1580, 0.07, 0.29)
+    },
+    shot() {
+      if (!ctx || ctx.state !== 'running') return
+      if (!report) {
+        // A short broadband crack with a quieter, low-passed tail.
+        report = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.38), ctx.sampleRate)
+        const samples = report.getChannelData(0)
+        let low = 0
+        for (let i = 0; i < samples.length; i++) {
+          const t = i / ctx.sampleRate
+          const noise = 2 * Math.random() - 1
+          low += 0.16 * (noise - low)
+          samples[i] = 0.32 * noise * Math.exp(-62 * t) + 0.64 * low * Math.exp(-15 * t)
+        }
+      }
+      const source = ctx.createBufferSource()
+      source.buffer = report
+      source.playbackRate.value = 0.965 + 0.07 * Math.random()
+      source.connect(filter)
+      source.start()
+      tone(154, 35, 0.23, 0.22)
     },
     impact(power) {
       tone(190, 46, 0.1 + 0.08 * power, 0.21)

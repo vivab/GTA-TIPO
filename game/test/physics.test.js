@@ -1009,7 +1009,8 @@ test('combat footwork, player knockdown, blackout, reduced strength and recovery
     flight = 0,
     stagger = 0,
     dip = 0
-  for (let i = 0; i < 330 && player.down !== 'ko'; i++) {
+  // Allow for the longer kick recovery in the standing combination.
+  for (let i = 0; i < 540 && player.down !== 'ko'; i++) {
     player.step(1 / 60)
     player.position.addScaledVector(player.recoil, 1 / 60)
     player.position.y += ((player.down ? 0.235 : 1.47) - player.position.y) * 0.13
@@ -1514,5 +1515,254 @@ test('fighters may share both grounded and standing targets', async () => {
       assert.ok(n.swingTime > 0)
     }
   }
+  world.free()
+})
+
+import { live } from '../src/life.js'
+import { planCrowd as planNeighbors } from '../src/encounter.js'
+async function bystanders(distance) {
+  const { npc, world } = await create()
+  const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const helper = new Person(new Scene(), scene, world, R, [])
+  npc.id = 1
+  helper.id = 2
+  helper.home = new V(distance, 0, 0)
+  helper.reset()
+  const actors = [npc, helper]
+  const player = { enabled: false, position: new V(0, 1.47, 3) }
+  const step = (count, callback = () => {}) => {
+    for (let i = 0; i < count; i++) {
+      planNeighbors(actors, player)
+      live(actors, player, 1 / 60)
+      for (const n of actors) n.tick(1 / 60, player.position, player.enabled)
+      world.step()
+      for (const n of actors) n.sync()
+      callback(i)
+    }
+  }
+  return { npc, helper, world, actors, step, player }
+}
+test('bystanders take turns speaking, then react to danger and eventually resume walking', async () => {
+  const { npc, helper, world, step, player } = await bystanders(3)
+  const speakers = new Set()
+  step(390, () => {
+    for (const n of [npc, helper]) if (n.intent?.speaking) speakers.add(n.id)
+  })
+  assert.equal(speakers.size, 2)
+  player.enabled = true
+  helper.hear(player.position)
+  helper.alarm = 3
+  const d = helper.root.position.distanceTo(player.position)
+  step(100)
+  assert.equal(helper.intent.kind, 'flee')
+  assert.ok(!npc.life.pair)
+  assert.ok(helper.root.position.distanceTo(player.position) > d + 1)
+  let walked = false
+  step(570, () => {
+    walked ||= helper.intent?.kind === 'walk'
+  })
+  assert.ok(walked)
+  world.free()
+})
+test('bystander pulls a fallen NPC with physics, releases and stops on reset', async () => {
+  const { npc, helper, world, step } = await bystanders(1.7)
+  step(20)
+  npc.push(new V(0, 0, -1), 2)
+  npc.trauma.sleep = 9
+  const mid = () => new V().copy(npc.armLinks.spine_03.body.worldCom())
+  let start,
+    travel = 0
+  step(430, () => {
+    if (npc.dragged) {
+      assert.equal(helper.intent.kind, 'drag')
+      start ??= mid()
+      travel = Math.max(travel, mid().distanceTo(start))
+    }
+  })
+  console.log({ travel })
+  assert.ok(start && travel > 1)
+  assert.equal(npc.dragged, false)
+  helper.reset()
+  npc.reset()
+  step(4)
+  assert.ok(!npc.rescuer && !helper.life.help)
+  world.free()
+})
+
+test('both hands physically cover the head face-up and face-down, releasing on knockout', async () => {
+  const { npc, world, step } = await create()
+  const { defend } = await import('../src/defense.js')
+  const center = (name) => new V().copy(npc.armLinks[name].body.worldCom())
+  for (const sign of [-1, 1]) {
+    npc.reset()
+    step(20)
+    npc.push(new V(0, 0, sign), 2.1)
+    npc.riseDelay = 6
+    step(94)
+    npc.threat = 4
+    npc.care = null
+    for (let i = 0; i < 96; i++) {
+      defend(npc, [npc], 1 / 60)
+      step(1)
+    }
+    assert.equal(npc.phase, 'fall')
+    assert.ok(npc.defending)
+    for (const side of ['_l', '_r']) assert.ok(center('hand' + side).distanceTo(center('head')) < 0.3)
+    npc.trauma.sleep = 5
+    defend(npc, [npc], 1 / 60)
+    assert.ok(!npc.defending && !npc.counterPose)
+  }
+  world.free()
+})
+
+test('only an engaged aggressor can finish a single nearby follow-up after knockout', async () => {
+  const { npc, world, step } = await create()
+  const { fight } = await import('../src/actors.js')
+  const { defend } = await import('../src/defense.js')
+  const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const a = new Person(new Scene(), scene, world, R, [])
+  a.hostile = true
+  a.id = 2
+  npc.id = 1
+  npc.reset()
+  a.home = new V(8, 0, 8)
+  a.reset()
+  step(10)
+  npc.push(new V(0, 0, -1), 2.1)
+  npc.trauma.sleep = 8
+  npc.trauma.down = 'ko'
+  step(120)
+  a.home = npc.b.spine_03
+    .getWorldPosition(new V())
+    .setY(0)
+    .add(new V(0.7, 0, 0))
+  a.reset()
+  const actors = [npc, a]
+  const dt = 1 / 60
+  fight(a, actors, dt)
+  assert.equal(a.target, null)
+  a.target = npc
+  a.state.aggression = 0.6
+  a.cool = 0.45
+  let contacts = 0
+  npc.onImpact = (hit) => {
+    if (hit.source !== 'fall') contacts++
+  }
+  for (let i = 0; i < 180; i++) {
+    planNeighbors(actors)
+    fight(a, actors, dt)
+    for (const n of actors) {
+      defend(n, actors, dt)
+      n.tick(dt, new V(0, 1.47, 2.77), false)
+    }
+    world.step()
+    for (const n of actors) n.sync()
+  }
+  assert.equal(contacts, 1)
+  assert.ok(!a.target && !a.swingTime && npc.trauma.sleep > 0)
+  world.free()
+})
+
+test('NPC lifts a foot for one contact and avoids kicking with poor balance or a damaged leg', async () => {
+  const { npc, world } = await create()
+  const { fight } = await import('../src/actors.js')
+  const { planCrowd } = await import('../src/encounter.js')
+  const { defend } = await import('../src/defense.js')
+  const { scene } = await new GLTFLoader().parseAsync(JSON.stringify(gltf), '')
+  const a = new Person(new Scene(), scene, world, R, [])
+  const actors = [a, npc]
+  const dt = 1 / 60
+  a.id = 2
+  npc.id = 1
+  a.hostile = true
+  a.home = new V(0, 0, -0.8)
+  a.reset()
+  a.combo = 1
+  let contacts = 0,
+    height = 0
+  npc.onImpact = (h) => {
+    if (h.weapon === 'kick') contacts++
+  }
+  for (let i = 0; i < 55; i++) {
+    planCrowd(actors)
+    fight(a, actors, dt)
+    for (const n of actors) {
+      defend(n, actors, dt)
+      n.tick(dt, new V(0, 1.47, 2.77), false)
+    }
+    world.step()
+    for (const n of actors) n.sync()
+    if (a.kick) height = Math.max(height, a.armLinks['foot' + a.kick.side].body.worldCom().y)
+  }
+  assert.ok(height > 0.47)
+  assert.equal(contacts, 1)
+  assert.ok(!a.kick)
+  for (const key of ['balance', 'leg']) {
+    a.reset()
+    npc.reset()
+    a.combo = 1
+    if (key === 'balance') a.state.balance = 0.27
+    else a.health.legs._r = true
+    fight(a, actors, dt)
+    assert.ok(!a.kick)
+  }
+  world.free()
+})
+
+test('a civilian can see a drawn pistol, raise his hands and break away only with player reactions enabled', async () => {
+  const { npc, world, step, player } = await bystanders(6)
+  player.aimedAt = npc
+  step(12)
+  assert.notEqual(npc.intent?.kind, 'yield')
+  player.enabled = true
+  step(60)
+  assert.equal(npc.intent?.kind, 'yield')
+  assert.ok(npc.intent.hands._l.y > 1.6 && npc.intent.hands._r.y > 1.6)
+  for (const side of ['_l', '_r']) assert.ok(npc.b['hand' + side].getWorldPosition(new V()).y > 1.26)
+  step(165)
+  assert.equal(npc.intent?.kind, 'flee')
+  // Timers can expire between fixed steps even if the exit is blocked.
+  npc.life.flight = 0.001
+  live([npc], player, 1 / 60)
+  assert.equal(npc.life.flight, 0)
+  npc.life.rest = 0
+  player.position
+    .copy(npc.root.position)
+    .addScaledVector(npc.root.getWorldDirection(new V()), 2)
+    .setY(1.47)
+  live([npc], player, 1 / 60)
+  assert.equal(npc.intent?.kind, 'yield')
+  world.free()
+})
+
+test('pursuit remembers the last position, not unseen changes behind the fighter', async () => {
+  const { npc, world } = await create()
+  const { PlayerTarget } = await import('../src/encounter.js')
+  const { fight } = await import('../src/actors.js')
+  npc.hostile = true
+  const player = new PlayerTarget(new V(0, 1.47, 8))
+  player.enabled = true
+  function select() {
+    fight(npc, [npc], 1 / 60, player)
+    live([npc], player, 1 / 60)
+  }
+  select()
+  assert.equal(npc.target, player)
+  player.position.z = -9
+  select()
+  assert.equal(npc.target, null)
+  assert.equal(npc.intent.kind, 'search')
+  assert.equal(npc.intent.goal.z, 8)
+  npc.t += 5
+  select()
+  assert.equal(npc.trail, null)
+  assert.notEqual(npc.intent?.kind, 'search')
+  player.position.z = -2
+  select()
+  assert.equal(npc.target, player)
+  player.enabled = false
+  select()
+  assert.equal(npc.target, null)
+  assert.equal(npc.trail, null)
   world.free()
 })

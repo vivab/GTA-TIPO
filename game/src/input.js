@@ -20,6 +20,10 @@ const icons = {
   ],
   prone: ['Лечь на живот', 'M2 19h20M2 15h6l4-3 5 2 3 2h-6l-2-2M22 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0'],
   duck: ['Присесть', 'M16 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0M20 14l-5-1-4-4-5 6 8 1 2 5h4M6 15l5 5H3'],
+  kick: [
+    'Удар ногой',
+    'M14 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M3 11l4-3 5 1 4 3 5-2M11 9l-3 6-4 6m4-6 7 1 6-1',
+  ],
   strike: [
     'Удар · удерживайте для сильного удара',
     'M4 12V8a2 2 0 0 1 4 0v3-6a2 2 0 0 1 4 0v6-6a2 2 0 0 1 4 0v6-4a2 2 0 0 1 4 0v8l-3 6H8l-5-7a2 2 0 0 1 2-3h7a2 2 0 0 1-2 4H8',
@@ -61,7 +65,9 @@ export function controls(act, look) {
     KeyE: 'grab',
     KeyF: 'push',
     KeyH: 'strike',
+    KeyV: 'kick',
     KeyK: 'toggleKnife',
+    KeyP: 'togglePistol',
     KeyM: 'menu',
     KeyZ: 'focus',
     KeyR: 'reset',
@@ -71,6 +77,7 @@ export function controls(act, look) {
     held = {}
   function press(id) {
     held[id] = true
+    if (id === 'strike' && $('pistol').classList.contains('active')) return act(id)
     if (id === 'push' || id === 'strike') {
       charge[id] = performance.now()
       $(id).classList.add('active')
